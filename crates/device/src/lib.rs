@@ -7,7 +7,7 @@ use atk_hid::{HidDeviceHandle, HidDeviceInfo, HidError, HidManager};
 use atk_protocol::{
     constants::{
         ADDR_ADVANCED, ADDR_BUTTON_BASE, ADDR_DPI_BASE, ADDR_DPI_LIGHT, ADDR_LIFT_OFF,
-        ADDR_SENSOR_MODE, ADDR_STAGE_COLOR_BASE, ADDR_SYSTEM,
+        ADDR_SENSOR_MODE, ADDR_STAGE_COLOR_BASE, ADDR_SYSTEM, CMD_WRITE_EEPROM,
     },
     BatteryStatus, Command, IdentityInfo, Packet, ParseError, Parser, PollingRate, ReceiverInfo,
     Response,
@@ -202,7 +202,7 @@ impl AtkDevice {
         }
     }
 
-    /* Write EEPROM register chunk (up to 10 bytes) */
+    /* Write EEPROM register chunk (up to 10 bytes) and drain matching ACK echo */
     pub fn write_register(&self, addr: u16, data: &[u8]) -> Result<(), DeviceError> {
         /* Non-blocking drain of any stale packets before sending */
         let mut drain_buf = [0u8; 65];
@@ -215,29 +215,79 @@ impl AtkDevice {
         .build_packet();
         self.handle.write(&pkt.to_hid_buffer())?;
 
-        /* Read the ACK packet back from the device (up to 30ms) so USB buffer stays clean */
-        let _ = self.handle.read_timeout(&mut drain_buf, 30);
+        /* Wait up to 80ms for the matching write echo/ACK so the bus stays synchronized */
+        let start = std::time::Instant::now();
+        let wait_limit = std::time::Duration::from_millis(80);
+        while start.elapsed() < wait_limit {
+            let remaining = (wait_limit.saturating_sub(start.elapsed()).as_millis() as i32).max(1);
+            let mut ack_buf = [0u8; 65];
+            let n = match self.handle.read_timeout(&mut ack_buf, remaining) {
+                Ok(n) if n > 0 => n,
+                _ => break,
+            };
+            if let Ok(resp_pkt) = Packet::from_wire_bytes(&ack_buf[..n]) {
+                let echo_addr = u16::from_be_bytes([resp_pkt.payload[2], resp_pkt.payload[3]]);
+                if resp_pkt.payload[0] == CMD_WRITE_EEPROM && echo_addr == addr {
+                    break;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /* Update a 2-byte [val, 0x55 - val] pair inside the 6-byte ADDR_SYSTEM row with readback verification */
+    fn write_system_pair(&self, offset: usize, val: u8, settle_ms: u64) -> Result<(), DeviceError> {
+        if offset + 2 > 6 {
+            return Err(DeviceError::UnexpectedResponse);
+        }
+        let pair = [val, 0x55u8.wrapping_sub(val)];
+        for _attempt in 0..2 {
+            if let Ok(mut row) = self.read_register(ADDR_SYSTEM, 6) {
+                if row.len() >= 6 {
+                    row[offset..offset + 2].copy_from_slice(&pair);
+                    self.write_register(ADDR_SYSTEM, &row[..6])?;
+                } else {
+                    self.write_register(ADDR_SYSTEM + (offset as u16), &pair)?;
+                }
+            } else {
+                self.write_register(ADDR_SYSTEM + (offset as u16), &pair)?;
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(settle_ms));
+            if let Ok(rb) = self.read_register(ADDR_SYSTEM, 6) {
+                if rb.len() >= 6 && rb[offset] == pair[0] && rb[offset + 1] == pair[1] {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Set active DPI stage (0-indexed) */
     pub fn set_active_stage(&self, stage_idx: u8) -> Result<(), DeviceError> {
-        let pair = [stage_idx, 0x55u8.wrapping_sub(stage_idx)];
-        self.write_register(ADDR_SYSTEM + 4, &pair)
+        self.write_system_pair(4, stage_idx, 35)
     }
 
     /* Set total active DPI stage count (1 to 6) */
     pub fn set_stage_count(&self, count: u8) -> Result<(), DeviceError> {
         let count_clamped = count.clamp(1, 6);
-        let pair = [count_clamped, 0x55u8.wrapping_sub(count_clamped)];
-        self.write_register(ADDR_SYSTEM + 2, &pair)
+        self.write_system_pair(2, count_clamped, 35)
     }
 
-    /* Set DPI for a specific stage (0-indexed) */
+    /* Set DPI for a specific stage (0-indexed) with readback verification */
     pub fn set_stage_dpi(&self, stage_idx: u8, x: u32, y: u32) -> Result<(), DeviceError> {
         let packed = atk_protocol::pack_dpi_stage(x, y);
         let addr = ADDR_DPI_BASE + (stage_idx as u16) * 4;
-        self.write_register(addr, &packed)
+        for _attempt in 0..2 {
+            self.write_register(addr, &packed)?;
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Ok(rb) = self.read_register(addr, 4) {
+                if rb.len() >= 4 && rb[..4] == packed {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Set RGB color for a DPI stage (0-indexed, 4-byte EEPROM record inside an 8-byte two-stage group at 0x002C) */
@@ -247,14 +297,35 @@ impl AtkDevice {
         let record = [r, g, b, check];
         let group_addr = ADDR_STAGE_COLOR_BASE + ((stage_idx as u16) / 2) * 8;
         let slot_offset = ((stage_idx as usize) % 2) * 4;
-        if let Ok(mut group) = self.read_register(group_addr, 8) {
-            if group.len() >= 8 {
-                group[slot_offset..slot_offset + 4].copy_from_slice(&record);
-                return self.write_register(group_addr, &group[..8]);
+        let fallback_addr = ADDR_STAGE_COLOR_BASE + (stage_idx as u16) * 4;
+
+        for _attempt in 0..2 {
+            let mut wrote_group = false;
+            if let Ok(mut group) = self.read_register(group_addr, 8) {
+                if group.len() >= 8 {
+                    group[slot_offset..slot_offset + 4].copy_from_slice(&record);
+                    self.write_register(group_addr, &group[..8])?;
+                    wrote_group = true;
+                }
+            }
+            if !wrote_group {
+                self.write_register(fallback_addr, &record)?;
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Ok(rb) = self.read_register(group_addr, 8) {
+                if rb.len() >= slot_offset + 4 && rb[slot_offset..slot_offset + 4] == record {
+                    return Ok(());
+                }
+            } else if !wrote_group {
+                if let Ok(rb) = self.read_register(fallback_addr, 4) {
+                    if rb.len() >= 4 && rb[..4] == record {
+                        return Ok(());
+                    }
+                }
             }
         }
-        let addr = ADDR_STAGE_COLOR_BASE + (stage_idx as u16) * 4;
-        self.write_register(addr, &record)
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Read stage RGB colors from EEPROM (stored in 8-byte groups of two 4-byte records at 0x002C) */
@@ -304,7 +375,7 @@ impl AtkDevice {
         Ok(colors)
     }
 
-    /* Set polling rate */
+    /* Set polling rate with readback verification */
     pub fn set_polling_rate(&self, rate: PollingRate) -> Result<(), DeviceError> {
         let code = match rate {
             PollingRate::Hz125 => 0x08,
@@ -316,14 +387,22 @@ impl AtkDevice {
             PollingRate::Hz8000 => 0x40,
         };
 
-        let pair = [code, 0x55u8.wrapping_sub(code)];
-        self.write_register(ADDR_SYSTEM, &pair)
+        self.write_system_pair(0, code, 100)
     }
 
     /* Set Lift-off Distance (LOD): 1 for 1.0 mm (Low/Standard), 2 for 2.0 mm (High) */
     pub fn set_lod(&self, lod_code: u8) -> Result<(), DeviceError> {
         let pair = [lod_code, 0x55u8.wrapping_sub(lod_code)];
-        self.write_register(ADDR_LIFT_OFF, &pair)
+        for _attempt in 0..2 {
+            self.write_register(ADDR_LIFT_OFF, &pair)?;
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Ok(rb) = self.read_register(ADDR_LIFT_OFF, 2) {
+                if rb.len() >= 2 && rb[..2] == pair {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Read Lift-off Distance (LOD) code: 1 = 1.0 mm, 2 = 2.0 mm */
@@ -336,16 +415,30 @@ impl AtkDevice {
         }
     }
 
-    /* Update a 2-byte [val, 0x55 - val] pair inside the 10-byte ADDR_ADVANCED (0x00A9) block */
+    /* Update a 2-byte [val, 0x55 - val] pair inside the 10-byte ADDR_ADVANCED (0x00A9) block with readback verification */
     fn write_advanced_pair(&self, offset: usize, val: u8) -> Result<(), DeviceError> {
         let pair = [val, 0x55u8.wrapping_sub(val)];
-        if let Ok(mut block) = self.read_register(ADDR_ADVANCED, 10) {
-            if block.len() >= 10 && offset + 2 <= 10 {
-                block[offset..offset + 2].copy_from_slice(&pair);
-                return self.write_register(ADDR_ADVANCED, &block[..10]);
+        for _attempt in 0..2 {
+            let mut wrote_full = false;
+            if let Ok(mut block) = self.read_register(ADDR_ADVANCED, 10) {
+                if block.len() >= 10 && offset + 2 <= 10 {
+                    block[offset..offset + 2].copy_from_slice(&pair);
+                    self.write_register(ADDR_ADVANCED, &block[..10])?;
+                    wrote_full = true;
+                }
+            }
+            if !wrote_full {
+                self.write_register(ADDR_ADVANCED + (offset as u16), &pair)?;
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if let Ok(rb) = self.read_register(ADDR_ADVANCED, 10) {
+                if rb.len() >= offset + 2 && rb[offset..offset + 2] == pair {
+                    return Ok(());
+                }
             }
         }
-        self.write_register(ADDR_ADVANCED + (offset as u16), &pair)
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Set switch debounce stabilization delay (0 to 20 ms) at ADDR_ADVANCED offset 0 */
@@ -372,14 +465,28 @@ impl AtkDevice {
     pub fn set_ultra_long_range(&self, enabled: bool) -> Result<(), DeviceError> {
         let mode = if enabled { 1u8 } else { 0u8 };
         let pair = [mode, 0x55u8.wrapping_sub(mode)];
-        if let Ok(mut row) = self.read_register(ADDR_SENSOR_MODE, 6) {
-            if row.len() >= 6 {
-                row[4..6].copy_from_slice(&pair);
-                return self.write_register(ADDR_SENSOR_MODE, &row[..6]);
+        for _attempt in 0..2 {
+            if let Ok(mut row) = self.read_register(ADDR_SENSOR_MODE, 6) {
+                if row.len() >= 6 {
+                    row[4..6].copy_from_slice(&pair);
+                    self.write_register(ADDR_SENSOR_MODE, &row[..6])?;
+                } else {
+                    let fallback = [0x00, 0x55, 0x06, 0x4F, pair[0], pair[1]];
+                    self.write_register(ADDR_SENSOR_MODE, &fallback)?;
+                }
+            } else {
+                let fallback = [0x00, 0x55, 0x06, 0x4F, pair[0], pair[1]];
+                self.write_register(ADDR_SENSOR_MODE, &fallback)?;
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if let Ok(rb) = self.read_register(ADDR_SENSOR_MODE, 6) {
+                if rb.len() >= 6 && rb[4..6] == pair {
+                    return Ok(());
+                }
             }
         }
-        let fallback = [0x00, 0x55, 0x06, 0x4F, pair[0], pair[1]];
-        self.write_register(ADDR_SENSOR_MODE, &fallback)
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Set Sleep Time setting code (0: 30s, 1: 1m, 2: 2m, 3: 3m, 4: 5m, 5: 20m, 6: 25m, 7: 30m) at ADDR_ADVANCED offset 4 (10s units) */
@@ -430,7 +537,16 @@ impl AtkDevice {
             enabled,
             0x55u8.wrapping_sub(enabled),
         ];
-        self.write_register(ADDR_DPI_LIGHT, &block)
+        for _attempt in 0..2 {
+            self.write_register(ADDR_DPI_LIGHT, &block)?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if let Ok((actual_mode, _, _)) = self.get_dpi_light() {
+                if actual_mode == effect {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Read DPI indicator LED settings from 0x004C (8-byte block of 4 value/checksum pairs) */
@@ -528,13 +644,22 @@ impl AtkDevice {
         Ok(())
     }
 
-    /* Write a 4-byte button mapping record to EEPROM (ADDR_BUTTON_BASE + btn_idx * 4) */
+    /* Write a 4-byte button mapping record to EEPROM (ADDR_BUTTON_BASE + btn_idx * 4) with readback verification */
     pub fn set_button_mapping(&self, btn_index: u8, key_class: u8, val1: u8, val2: u8) -> Result<(), DeviceError> {
         let sum = key_class.wrapping_add(val1).wrapping_add(val2);
         let check = 0x55u8.wrapping_sub(sum);
         let record = [key_class, val1, val2, check];
         let addr = ADDR_BUTTON_BASE + (btn_index as u16) * 4;
-        self.write_register(addr, &record)
+        for _attempt in 0..2 {
+            self.write_register(addr, &record)?;
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Ok(rb) = self.read_register(addr, 4) {
+                if rb.len() >= 4 && rb[..4] == record {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
     }
 
     /* Read all 6 button mappings from EEPROM */

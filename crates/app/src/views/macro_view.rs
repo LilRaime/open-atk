@@ -1,12 +1,21 @@
-/* Macro Settings View & Visual Sequence Editor */
+/* Macro Settings View: macro library on the left, visual sequence editor on the right */
 
-use crate::icons::{draw_icon, IconType};
 use crate::state::{AtkControlApp, MacroItem, MacroStep, MacroTriggerMode};
-use crate::theme::{COLOR_ACCENT_ORANGE, COLOR_CARD_BG, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY};
+use crate::theme::{
+    font_semibold, COLOR_ACCENT, COLOR_ACCENT_TINT, COLOR_BORDER, COLOR_CARD_BG, COLOR_DANGER,
+    COLOR_INFO, COLOR_ROW_BG, COLOR_SUCCESS, COLOR_TEXT_DIM, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+};
+use crate::ui_kit::{
+    badge_tinted, button_ex, card, chip, draw_glyph, page_header, section_label, segmented,
+    slim_slider_u32, text_input, value_box, ButtonKind, Glyph,
+};
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui,
+    Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui,
     Vec2,
 };
+
+const LIST_COL_W: f32 = 236.0;
+const COL_GAP: f32 = 18.0;
 
 pub fn render_macro_view(ui: &mut Ui, app: &mut AtkControlApp) {
     /* 1. Handle keyboard key recording if active */
@@ -39,7 +48,7 @@ pub fn render_macro_view(ui: &mut Ui, app: &mut AtkControlApp) {
 
         if cancelled {
             app.recording_key_mode = false;
-            app.set_status("Key recording cancelled", false);
+            app.set_info("Key recording cancelled");
         } else if let Some(key_name) = recorded_key {
             if let Some(sel_idx) = app.selected_macro_idx {
                 if let Some(m) = app.macros.get_mut(sel_idx) {
@@ -53,369 +62,486 @@ pub fn render_macro_view(ui: &mut Ui, app: &mut AtkControlApp) {
         }
     }
 
-    ui.label(RichText::new("Macro Settings").size(22.0).strong().color(COLOR_TEXT_PRIMARY));
-    ui.label(RichText::new("Record, edit, and bind custom keyboard and mouse sequences").size(13.5).color(COLOR_TEXT_MUTED));
-    ui.add_space(18.0);
+    page_header(
+        ui,
+        "Macro Settings",
+        "Record, edit and bind custom keyboard and mouse sequences.",
+        |_ui| {},
+    );
 
-    ui.horizontal(|ui| {
-        /* Left Column: Macro List */
-        ui.vertical(|ui| {
-            ui.set_width(260.0);
+    let total_w = ui.available_width();
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Macros").size(16.0).strong().color(COLOR_TEXT_PRIMARY));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(RichText::new("+ New Macro").size(12.5).strong()).clicked() {
-                        let new_id = format!("macro_{}", app.macros.len() + 1);
-                        let new_name = format!("Macro {}", app.macros.len() + 1);
-                        app.macros.push(MacroItem {
-                            id: new_id,
-                            name: new_name,
-                            repeat_count: 1,
-                            trigger_mode: MacroTriggerMode::Once,
-                            steps: vec![
-                                MacroStep::KeyDown("Space".to_string()),
-                                MacroStep::DelayMs(20),
-                                MacroStep::KeyUp("Space".to_string()),
-                            ],
-                        });
-                        app.selected_macro_idx = Some(app.macros.len() - 1);
-                        app.set_status("Created new macro", false);
-                    }
-                });
-            });
+    /* Narrow windows: stack the macro list above the editor instead of squeezing both */
+    if total_w < 680.0 {
+        render_macro_list(ui, app, total_w);
+        ui.add_space(14.0);
+        render_macro_editor(ui, app);
+        return;
+    }
 
-            ui.add_space(8.0);
+    let right_w = (total_w - LIST_COL_W - COL_GAP).max(300.0);
 
-            let mut delete_idx = None;
-
-            for (idx, m) in app.macros.iter().enumerate() {
-                let is_selected = app.selected_macro_idx == Some(idx);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
-                let hovered = resp.hovered();
-
-                let bg = if is_selected {
-                    Color32::from_rgb(38, 44, 56)
-                } else if hovered {
-                    Color32::from_rgb(30, 30, 36)
-                } else {
-                    COLOR_CARD_BG
-                };
-
-                ui.painter().rect_filled(rect, Rounding::same(7.0), bg);
-                if is_selected {
-                    ui.painter().rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.2_f32, COLOR_ACCENT_ORANGE));
-                }
-
-                ui.painter().text(
-                    eframe::egui::Pos2::new(rect.min.x + 12.0, rect.min.y + 14.0),
-                    eframe::egui::Align2::LEFT_CENTER,
-                    &m.name,
-                    eframe::egui::FontId::proportional(13.0),
-                    if is_selected { COLOR_TEXT_PRIMARY } else { Color32::from_gray(190) },
-                );
-
-                ui.painter().text(
-                    eframe::egui::Pos2::new(rect.min.x + 12.0, rect.min.y + 30.0),
-                    eframe::egui::Align2::LEFT_CENTER,
-                    format!("{} steps", m.steps.len()),
-                    eframe::egui::FontId::proportional(11.0),
-                    COLOR_TEXT_MUTED,
-                );
-
-                /* Delete button on the right */
-                let del_rect = Rect::from_center_size(
-                    eframe::egui::Pos2::new(rect.max.x - 16.0, rect.center().y),
-                    Vec2::splat(18.0),
-                );
-                let del_resp = ui.allocate_rect(del_rect, Sense::click());
-                if del_resp.hovered() {
-                    ui.painter().circle_filled(del_rect.center(), 9.0, Color32::from_rgb(180, 40, 40));
-                }
-                ui.painter().text(
-                    del_rect.center(),
-                    eframe::egui::Align2::CENTER_CENTER,
-                    "X",
-                    eframe::egui::FontId::proportional(11.0),
-                    Color32::WHITE,
-                );
-
-                if del_resp.clicked() {
-                    delete_idx = Some(idx);
-                } else if resp.clicked() {
-                    app.selected_macro_idx = Some(idx);
-                }
-
-                ui.add_space(4.0);
-            }
-
-            if let Some(idx) = delete_idx {
-                if idx < app.macros.len() {
-                    app.macros.remove(idx);
-                    app.selected_macro_idx = if app.macros.is_empty() {
-                        None
-                    } else {
-                        Some(0.min(app.macros.len() - 1))
-                    };
-                    app.set_status("Macro deleted", false);
-                }
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Export JSON").size(12.0)).clicked() {
-                    app.export_macros_to_disk();
-                }
-                if ui.button(RichText::new("Import JSON").size(12.0)).clicked() {
-                    app.import_macros_from_disk();
-                }
-            });
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(COL_GAP, 0.0);
+        ui.allocate_ui_with_layout(Vec2::new(LIST_COL_W, 0.0), Layout::top_down(Align::LEFT), |ui| {
+            ui.set_width(LIST_COL_W);
+            render_macro_list(ui, app, LIST_COL_W);
         });
+        ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
+            ui.set_width(right_w);
+            render_macro_editor(ui, app);
+        });
+    });
+}
 
+fn trigger_label(mode: MacroTriggerMode) -> &'static str {
+    match mode {
+        MacroTriggerMode::Once => "Single run",
+        MacroTriggerMode::HoldToRepeat => "Hold to repeat",
+        MacroTriggerMode::Toggle => "Toggle loop",
+    }
+}
+
+/* Left column: "+ New macro", macro cards, and JSON import/export */
+fn render_macro_list(ui: &mut Ui, app: &mut AtkControlApp, width: f32) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+
+    if button_ex(ui, "New macro", ButtonKind::Primary, true, Some(width), Some(Glyph::Plus)).clicked() {
+        let new_id = format!("macro_{}", app.macros.len() + 1);
+        let new_name = format!("Macro {}", app.macros.len() + 1);
+        app.macros.push(MacroItem {
+            id: new_id,
+            name: new_name,
+            repeat_count: 1,
+            trigger_mode: MacroTriggerMode::Once,
+            steps: vec![
+                MacroStep::KeyDown("Space".to_string()),
+                MacroStep::DelayMs(20),
+                MacroStep::KeyUp("Space".to_string()),
+            ],
+        });
+        app.selected_macro_idx = Some(app.macros.len() - 1);
+        app.set_status("Created new macro", false);
+    }
+
+    let mut delete_idx = None;
+    let mut select_idx = None;
+
+    for (idx, m) in app.macros.iter().enumerate() {
+        let is_selected = app.selected_macro_idx == Some(idx);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
+        let hovered = resp.hovered();
+
+        let (fill, stroke) = if is_selected {
+            (COLOR_ACCENT_TINT, Stroke::new(1.2_f32, COLOR_ACCENT))
+        } else if hovered {
+            (COLOR_ROW_BG, Stroke::new(1.0_f32, Color32::from_rgb(68, 75, 90)))
+        } else {
+            (COLOR_CARD_BG, Stroke::new(1.0_f32, COLOR_BORDER))
+        };
+        ui.painter().rect(rect, Rounding::same(12.0), fill, stroke);
+
+        ui.painter().text(
+            Pos2::new(rect.left() + 14.0, rect.top() + 21.0),
+            Align2::LEFT_CENTER,
+            &m.name,
+            if is_selected {
+                font_semibold(14.0)
+            } else {
+                FontId::proportional(14.0)
+            },
+            if is_selected { COLOR_TEXT_PRIMARY } else { Color32::from_gray(208) },
+        );
+        ui.painter().text(
+            Pos2::new(rect.left() + 14.0, rect.top() + 39.0),
+            Align2::LEFT_CENTER,
+            format!("{} steps · {}", m.steps.len(), trigger_label(m.trigger_mode)),
+            FontId::proportional(11.5),
+            COLOR_TEXT_MUTED,
+        );
+
+        /* Trash button on the right */
+        let del_rect = Rect::from_center_size(Pos2::new(rect.right() - 22.0, rect.center().y), Vec2::splat(26.0));
+        let del_resp = ui.interact(del_rect, ui.id().with(("macro_delete", idx)), Sense::click());
+        let del_color = if del_resp.hovered() { COLOR_DANGER } else { Color32::from_gray(128) };
+        draw_glyph(ui.painter(), del_rect, Glyph::Trash, del_color);
+        let del_resp = del_resp.on_hover_text("Delete macro");
+
+        if del_resp.hovered() || hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if del_resp.clicked() {
+            delete_idx = Some(idx);
+        } else if resp.clicked() {
+            select_idx = Some(idx);
+        }
+    }
+
+    if let Some(idx) = select_idx {
+        app.selected_macro_idx = Some(idx);
+    }
+    if let Some(idx) = delete_idx {
+        if idx < app.macros.len() {
+            app.macros.remove(idx);
+            app.selected_macro_idx = if app.macros.is_empty() {
+                None
+            } else {
+                Some(idx.min(app.macros.len() - 1))
+            };
+            app.recording_key_mode = false;
+            app.set_status("Macro deleted", false);
+        }
+    }
+
+    ui.add_space(4.0);
+    let half = ((width - 8.0) / 2.0).floor();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+        if button_ex(ui, "Export JSON", ButtonKind::Ghost, true, Some(half), None).clicked() {
+            app.export_macros_to_disk();
+        }
+        if button_ex(ui, "Import JSON", ButtonKind::Ghost, true, Some(half), None).clicked() {
+            app.import_macros_from_disk();
+        }
+    });
+}
+
+/* Badge label, detail text, background fill, and foreground color for each step kind */
+fn step_visual(step: &MacroStep) -> (&'static str, String, Color32, Color32) {
+    let mouse_bg = Color32::from_rgb(46, 56, 65);
+    let wait_bg = Color32::from_rgb(48, 58, 58);
+    let key_bg = Color32::from_rgb(50, 48, 60);
+    let key_fg = Color32::from_rgb(176, 166, 212);
+    match step {
+        MacroStep::MouseDown(b) => ("MOUSE DOWN", format!("{} button", b), mouse_bg, COLOR_INFO),
+        MacroStep::MouseUp(b) => ("MOUSE UP", format!("{} button", b), mouse_bg, COLOR_INFO),
+        MacroStep::KeyDown(k) => ("KEY DOWN", k.clone(), key_bg, key_fg),
+        MacroStep::KeyUp(k) => ("KEY UP", k.clone(), key_bg, key_fg),
+        MacroStep::KeyPress(k) => ("KEY PRESS", k.clone(), key_bg, key_fg),
+        MacroStep::DelayMs(ms) => ("WAIT", format!("{} ms", ms), wait_bg, COLOR_SUCCESS),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StepAction {
+    Up,
+    Down,
+    Remove,
+}
+
+/* One sequence row: index, kind badge, detail, and reorder / remove controls */
+fn render_step_row(ui: &mut Ui, idx: usize, total: usize, step: &MacroStep, width: f32) -> Option<StepAction> {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 42.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        Rounding::same(10.0),
+        COLOR_ROW_BG,
+        Stroke::new(1.0_f32, COLOR_BORDER),
+    );
+
+    let (kind, detail, badge_bg, badge_fg) = step_visual(step);
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 16.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        (idx + 1).to_string(),
+        FontId::proportional(12.5),
+        COLOR_TEXT_DIM,
+    );
+
+    let badge_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 38.0, rect.center().y - 10.5),
+        Vec2::new(88.0, 21.0),
+    );
+    badge_tinted(ui.painter(), badge_rect, kind, badge_bg, badge_fg);
+
+    ui.painter().text(
+        Pos2::new(badge_rect.right() + 14.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        detail,
+        FontId::proportional(13.5),
+        COLOR_TEXT_PRIMARY,
+    );
+
+    /* Controls: [up] [down] [trash] with fixed slots so rows stay aligned */
+    let mut action = None;
+    let slot = |n: f32| Rect::from_center_size(Pos2::new(rect.right() - 22.0 - n * 28.0, rect.center().y), Vec2::splat(24.0));
+    let base_id = ui.id().with(("macro_step", idx));
+
+    let trash_rect = slot(0.0);
+    let trash = ui.interact(trash_rect, base_id.with("trash"), Sense::click());
+    draw_glyph(
+        ui.painter(),
+        trash_rect,
+        Glyph::Trash,
+        if trash.hovered() { COLOR_DANGER } else { Color32::from_rgb(175, 112, 118) },
+    );
+    if trash.clicked() {
+        action = Some(StepAction::Remove);
+    }
+
+    if idx + 1 < total {
+        let down_rect = slot(1.0);
+        let down = ui.interact(down_rect, base_id.with("down"), Sense::click());
+        draw_glyph(
+            ui.painter(),
+            down_rect,
+            Glyph::ChevronDown,
+            if down.hovered() { Color32::WHITE } else { Color32::from_gray(128) },
+        );
+        if down.clicked() {
+            action = Some(StepAction::Down);
+        }
+        if down.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+    }
+
+    if idx > 0 {
+        let up_rect = slot(2.0);
+        let up = ui.interact(up_rect, base_id.with("up"), Sense::click());
+        draw_glyph(
+            ui.painter(),
+            up_rect,
+            Glyph::ChevronUp,
+            if up.hovered() { Color32::WHITE } else { Color32::from_gray(128) },
+        );
+        if up.clicked() {
+            action = Some(StepAction::Up);
+        }
+        if up.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+    }
+
+    if trash.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    action
+}
+
+/* Right column: name, trigger mode, sequence and the add-step toolbox */
+fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
+    let sel_idx = match app.selected_macro_idx {
+        Some(i) if i < app.macros.len() => i,
+        _ => {
+            card(ui, |ui| {
+                ui.label(
+                    RichText::new("No macro selected. Create or select a macro from the list on the left.")
+                        .size(13.5)
+                        .color(COLOR_TEXT_MUTED),
+                );
+            });
+            return;
+        }
+    };
+
+    card(ui, |ui| {
+        let w = ui.available_width();
+        let m = &mut app.macros[sel_idx];
+
+        /* Name */
+        section_label(ui, "Macro name");
+        ui.add_space(4.0);
+        text_input(ui, &mut m.name, "Macro name", w);
         ui.add_space(16.0);
 
-        /* Right Column: Macro Sequence Editor */
-        ui.vertical(|ui| {
-            if let Some(sel_idx) = app.selected_macro_idx {
-                if let Some(m) = app.macros.get_mut(sel_idx) {
-                    card_container(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Macro Name:").size(14.0).strong().color(COLOR_TEXT_PRIMARY));
-                            ui.text_edit_singleline(&mut m.name);
-                        });
-
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Trigger Mode:").size(13.5).color(COLOR_TEXT_MUTED));
-                            ui.selectable_value(&mut m.trigger_mode, MacroTriggerMode::Once, "Single Run");
-                            ui.selectable_value(&mut m.trigger_mode, MacroTriggerMode::HoldToRepeat, "Hold to Repeat");
-                            ui.selectable_value(&mut m.trigger_mode, MacroTriggerMode::Toggle, "Toggle Loop");
-                        });
-
-                        if m.trigger_mode == MacroTriggerMode::Once {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Repeat Count:").size(13.5).color(COLOR_TEXT_MUTED));
-                                ui.add(eframe::egui::Slider::new(&mut m.repeat_count, 1..=50));
-                            });
-                        }
-
-                        ui.add_space(14.0);
-                        ui.label(RichText::new("Sequence Steps:").size(14.0).strong().color(COLOR_TEXT_PRIMARY));
-                        ui.add_space(6.0);
-
-                        let mut step_to_remove = None;
-                        let mut step_to_move_up = None;
-                        let mut step_to_move_down = None;
-
-                        if m.steps.is_empty() {
-                            ui.label(RichText::new("Sequence is empty. Record or add actions below.").size(12.5).italics().color(COLOR_TEXT_MUTED));
-                        }
-
-                        for (step_i, step) in m.steps.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let (label, icon_col) = match step {
-                                    MacroStep::MouseDown(b) => (format!("Mouse Down [{}]", b), Color32::from_rgb(0, 200, 255)),
-                                    MacroStep::MouseUp(b) => (format!("Mouse Up [{}]", b), Color32::from_rgb(0, 160, 220)),
-                                    MacroStep::KeyDown(k) => (format!("Key Down [{}]", k), COLOR_ACCENT_ORANGE),
-                                    MacroStep::KeyUp(k) => (format!("Key Up [{}]", k), Color32::from_rgb(220, 130, 30)),
-                                    MacroStep::KeyPress(k) => (format!("Key Press [{}]", k), Color32::from_rgb(255, 190, 50)),
-                                    MacroStep::DelayMs(ms) => (format!("Wait [{} ms]", ms), Color32::from_rgb(140, 220, 100)),
-                                };
-
-                                let frame = eframe::egui::Frame::none()
-                                    .fill(Color32::from_rgb(34, 34, 42))
-                                    .rounding(Rounding::same(5.0))
-                                    .inner_margin(eframe::egui::Margin::symmetric(10.0, 5.0));
-
-                                frame.show(ui, |ui| {
-                                    ui.label(RichText::new(format!("{}. ", step_i + 1)).size(12.0).color(Color32::from_gray(120)));
-                                    ui.label(RichText::new(label).size(12.5).strong().color(icon_col));
-                                });
-
-                                if step_i > 0 && ui.small_button("^").clicked() {
-                                    step_to_move_up = Some(step_i);
-                                }
-                                if step_i + 1 < m.steps.len() && ui.small_button("v").clicked() {
-                                    step_to_move_down = Some(step_i);
-                                }
-                                if ui.small_button("X").clicked() {
-                                    step_to_remove = Some(step_i);
-                                }
-                            });
-                            ui.add_space(3.0);
-                        }
-
-                        if let Some(i) = step_to_remove {
-                            if i < m.steps.len() {
-                                m.steps.remove(i);
-                            }
-                        }
-                        if let Some(i) = step_to_move_up {
-                            if i > 0 && i < m.steps.len() {
-                                m.steps.swap(i, i - 1);
-                            }
-                        }
-                        if let Some(i) = step_to_move_down {
-                            if i + 1 < m.steps.len() {
-                                m.steps.swap(i, i + 1);
-                            }
-                        }
-
-                        ui.add_space(14.0);
-
-                        /* Key Recording Section */
-                        ui.label(RichText::new("Record Keyboard Key:").size(13.0).strong().color(COLOR_TEXT_PRIMARY));
-                        ui.add_space(4.0);
-
-                        ui.horizontal(|ui| {
-                            if app.recording_key_mode {
-                                let rec_frame = eframe::egui::Frame::none()
-                                    .fill(Color32::from_rgb(80, 40, 20))
-                                    .stroke(Stroke::new(1.5_f32, COLOR_ACCENT_ORANGE))
-                                    .rounding(Rounding::same(6.0))
-                                    .inner_margin(eframe::egui::Margin::symmetric(14.0, 8.0));
-
-                                rec_frame.show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(">> PRESS ANY KEY ON YOUR KEYBOARD NOW (ESC to cancel) <<")
-                                            .size(13.0)
-                                            .strong()
-                                            .color(COLOR_ACCENT_ORANGE),
-                                    );
-                                });
-                            } else {
-                                /* Custom button with vector Record icon & orange text */
-                                let btn_size = Vec2::new(178.0, 32.0);
-                                let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
-                                let is_hover = resp.hovered();
-                                let is_down = resp.is_pointer_button_down_on();
-
-                                let bg_color = if is_down {
-                                    Color32::from_rgb(60, 35, 15)
-                                } else if is_hover {
-                                    Color32::from_rgb(46, 46, 56)
-                                } else {
-                                    Color32::from_rgb(34, 34, 42)
-                                };
-                                ui.painter().rect_filled(rect, Rounding::same(7.0), bg_color);
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    Rounding::same(7.0),
-                                    Stroke::new(
-                                        1.0_f32,
-                                        if is_hover {
-                                            COLOR_ACCENT_ORANGE
-                                        } else {
-                                            Color32::from_rgb(65, 65, 78)
-                                        },
-                                    ),
-                                );
-
-                                /* Vector Record icon: glowing ring + filled center dot */
-                                let icon_rect = Rect::from_center_size(
-                                    Pos2::new(rect.min.x + 18.0, rect.center().y),
-                                    Vec2::splat(14.0),
-                                );
-                                draw_icon(ui.painter(), icon_rect, IconType::Record, COLOR_ACCENT_ORANGE);
-
-                                /* Button label */
-                                ui.painter().text(
-                                    Pos2::new(rect.min.x + 32.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    "Record Physical Key",
-                                    FontId::proportional(13.0),
-                                    COLOR_ACCENT_ORANGE,
-                                );
-
-                                if resp.clicked() {
-                                    app.recording_key_mode = true;
-                                }
-                                ui.label(RichText::new("Click to record any keyboard key automatically").size(12.0).color(COLOR_TEXT_MUTED));
-                            }
-                        });
-
-                        ui.add_space(12.0);
-
-                        /* Manual Key Input Row */
-                        ui.label(RichText::new("Type Any Custom Key:").size(13.0).strong().color(COLOR_TEXT_PRIMARY));
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add(eframe::egui::TextEdit::singleline(&mut app.new_macro_key_input).hint_text("e.g. G, F1, Space, Enter, Ctrl...").desired_width(120.0));
-
-                            let key_to_add = app.new_macro_key_input.trim().to_string();
-                            if !key_to_add.is_empty() {
-                                if ui.button("+ Add Key Press").clicked() {
-                                    m.steps.push(MacroStep::KeyDown(key_to_add.clone()));
-                                    m.steps.push(MacroStep::DelayMs(20));
-                                    m.steps.push(MacroStep::KeyUp(key_to_add.clone()));
-                                }
-                                if ui.button("+ Key Down").clicked() {
-                                    m.steps.push(MacroStep::KeyDown(key_to_add.clone()));
-                                }
-                                if ui.button("+ Key Up").clicked() {
-                                    m.steps.push(MacroStep::KeyUp(key_to_add.clone()));
-                                }
-                            }
-                        });
-
-                        ui.add_space(8.0);
-
-                        /* Quick Gaming Keys Chips */
-                        ui.label(RichText::new("Quick Gaming Keys:").size(12.0).color(COLOR_TEXT_MUTED));
-                        ui.horizontal_wrapped(|ui| {
-                            for &k in &["Q", "W", "E", "R", "F", "G", "C", "V", "1", "2", "3", "4", "Space", "Shift", "Ctrl", "Alt", "Tab", "Enter"] {
-                                if ui.button(k).clicked() {
-                                    m.steps.push(MacroStep::KeyDown(k.to_string()));
-                                    m.steps.push(MacroStep::DelayMs(20));
-                                    m.steps.push(MacroStep::KeyUp(k.to_string()));
-                                }
-                            }
-                        });
-
-                        ui.add_space(12.0);
-
-                        /* Mouse Clicks & Delays Row */
-                        ui.label(RichText::new("Mouse Actions & Delays:").size(13.0).strong().color(COLOR_TEXT_PRIMARY));
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("+ Left Click").clicked() {
-                                m.steps.push(MacroStep::MouseDown("Left".to_string()));
-                                m.steps.push(MacroStep::DelayMs(20));
-                                m.steps.push(MacroStep::MouseUp("Left".to_string()));
-                            }
-                            if ui.button("+ Right Click").clicked() {
-                                m.steps.push(MacroStep::MouseDown("Right".to_string()));
-                                m.steps.push(MacroStep::DelayMs(20));
-                                m.steps.push(MacroStep::MouseUp("Right".to_string()));
-                            }
-                            if ui.button("+ Middle Click").clicked() {
-                                m.steps.push(MacroStep::MouseDown("Middle".to_string()));
-                                m.steps.push(MacroStep::DelayMs(20));
-                                m.steps.push(MacroStep::MouseUp("Middle".to_string()));
-                            }
-                            if ui.button("+ 15ms").clicked() {
-                                m.steps.push(MacroStep::DelayMs(15));
-                            }
-                            if ui.button("+ 30ms").clicked() {
-                                m.steps.push(MacroStep::DelayMs(30));
-                            }
-                            if ui.button("+ 50ms").clicked() {
-                                m.steps.push(MacroStep::DelayMs(50));
-                            }
-                            if ui.button("+ 100ms").clicked() {
-                                m.steps.push(MacroStep::DelayMs(100));
-                            }
-                            if ui.button("Clear Steps").clicked() {
-                                m.steps.clear();
-                            }
-                        });
-                    });
-                }
-            } else {
-                card_container(ui, |ui| {
-                    ui.label(RichText::new("No macro selected. Create or select a macro from the left list.").size(13.5).color(COLOR_TEXT_MUTED));
+        /* Trigger mode + repeat count */
+        let repeat_block = |ui: &mut Ui, m: &mut MacroItem| {
+            section_label(ui, "Repeat count");
+            ui.add_space(4.0);
+            ui.add_enabled_ui(m.trigger_mode == MacroTriggerMode::Once, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+                    slim_slider_u32(ui, 110.0, &mut m.repeat_count, 1, 50);
+                    value_box(ui, &mut m.repeat_count, 1, 50, 52.0);
                 });
+            });
+        };
+
+        let trigger_options = [
+            (MacroTriggerMode::Once, "Single run"),
+            (MacroTriggerMode::HoldToRepeat, "Hold to repeat"),
+            (MacroTriggerMode::Toggle, "Toggle loop"),
+        ];
+
+        if w >= 520.0 {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(24.0, 0.0);
+                ui.vertical(|ui| {
+                    section_label(ui, "Trigger mode");
+                    ui.add_space(4.0);
+                    segmented(ui, "macro_trigger", &trigger_options, &mut m.trigger_mode);
+                });
+                ui.vertical(|ui| {
+                    repeat_block(ui, m);
+                });
+            });
+        } else {
+            section_label(ui, "Trigger mode");
+            ui.add_space(4.0);
+            segmented(ui, "macro_trigger", &trigger_options, &mut m.trigger_mode);
+            ui.add_space(12.0);
+            repeat_block(ui, m);
+        }
+
+        ui.add_space(18.0);
+
+        /* Sequence header */
+        let total_delay: u32 = m
+            .steps
+            .iter()
+            .map(|s| if let MacroStep::DelayMs(ms) = s { *ms } else { 0 })
+            .sum();
+        let mut clear_all = false;
+        ui.horizontal(|ui| {
+            section_label(ui, "Sequence");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !m.steps.is_empty() && chip(ui, "Clear", false, true).clicked() {
+                    clear_all = true;
+                }
+                ui.label(
+                    RichText::new(format!("{} steps · about {} ms per run", m.steps.len(), total_delay))
+                        .size(12.0)
+                        .color(COLOR_TEXT_MUTED),
+                );
+            });
+        });
+        ui.add_space(6.0);
+
+        if m.steps.is_empty() {
+            ui.label(
+                RichText::new("Sequence is empty. Record or add actions below.")
+                    .size(12.5)
+                    .italics()
+                    .color(COLOR_TEXT_MUTED),
+            );
+        }
+
+        let total_steps = m.steps.len();
+        let mut pending: Option<(usize, StepAction)> = None;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for (i, step) in m.steps.iter().enumerate() {
+            if let Some(a) = render_step_row(ui, i, total_steps, step, w) {
+                pending = Some((i, a));
+            }
+        }
+        if let Some((i, a)) = pending {
+            match a {
+                StepAction::Remove => {
+                    m.steps.remove(i);
+                }
+                StepAction::Up if i > 0 => m.steps.swap(i, i - 1),
+                StepAction::Down if i + 1 < m.steps.len() => m.steps.swap(i, i + 1),
+                _ => {}
+            }
+        }
+        if clear_all {
+            m.steps.clear();
+        }
+
+        ui.add_space(12.0);
+        let sep_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(w, 1.0));
+        ui.painter().rect_filled(sep_rect, Rounding::ZERO, COLOR_BORDER);
+        ui.add_space(14.0);
+
+        /* Add step toolbox */
+        section_label(ui, "Add step");
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+
+        let record_w = 188.0_f32;
+        let add_w = 64.0_f32;
+        let input_w = (w - record_w - add_w - 16.0).max(90.0);
+        let mut key_to_add: Option<String> = None;
+        let mut key_down_only: Option<String> = None;
+        let mut key_up_only: Option<String> = None;
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+            if app.recording_key_mode {
+                if button_ex(ui, "Press any key…", ButtonKind::Accent, true, Some(record_w), Some(Glyph::Dot)).clicked() {
+                    app.recording_key_mode = false;
+                }
+                ui.label(RichText::new("Esc to cancel").size(12.0).color(COLOR_TEXT_MUTED));
+            } else {
+                if button_ex(ui, "Record physical key", ButtonKind::Accent, true, Some(record_w), Some(Glyph::Dot)).clicked() {
+                    app.recording_key_mode = true;
+                }
+                text_input(ui, &mut app.new_macro_key_input, "Type a key: G, F1, Space, Enter…", input_w);
+                let has_key = !app.new_macro_key_input.trim().is_empty();
+                if button_ex(ui, "Add", ButtonKind::Ghost, has_key, Some(add_w), None).clicked() {
+                    key_to_add = Some(app.new_macro_key_input.trim().to_string());
+                }
+            }
+        });
+
+        let typed = app.new_macro_key_input.trim().to_string();
+        if !typed.is_empty() && !app.recording_key_mode {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+                ui.label(RichText::new("Only one event:").size(12.0).color(COLOR_TEXT_MUTED));
+                if chip(ui, &format!("+ {} down", typed), false, true).clicked() {
+                    key_down_only = Some(typed.clone());
+                }
+                if chip(ui, &format!("+ {} up", typed), false, true).clicked() {
+                    key_up_only = Some(typed.clone());
+                }
+            });
+        }
+
+        if let Some(k) = key_to_add {
+            m.steps.push(MacroStep::KeyDown(k.clone()));
+            m.steps.push(MacroStep::DelayMs(20));
+            m.steps.push(MacroStep::KeyUp(k));
+        }
+        if let Some(k) = key_down_only {
+            m.steps.push(MacroStep::KeyDown(k));
+        }
+        if let Some(k) = key_up_only {
+            m.steps.push(MacroStep::KeyUp(k));
+        }
+
+        /* Quick keys */
+        ui.add_space(4.0);
+        ui.label(RichText::new("Quick keys").size(12.0).color(COLOR_TEXT_MUTED));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for &k in &[
+                "W", "A", "S", "D", "Q", "E", "R", "F", "G", "C", "V", "1", "2", "3", "4", "Space", "Shift", "Ctrl",
+                "Alt", "Tab", "Enter",
+            ] {
+                if chip(ui, k, false, false).clicked() {
+                    m.steps.push(MacroStep::KeyDown(k.to_string()));
+                    m.steps.push(MacroStep::DelayMs(20));
+                    m.steps.push(MacroStep::KeyUp(k.to_string()));
+                }
+            }
+        });
+
+        /* Mouse clicks */
+        ui.add_space(4.0);
+        ui.label(RichText::new("Mouse").size(12.0).color(COLOR_TEXT_MUTED));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for button_name in ["Left", "Right", "Middle"] {
+                if chip(ui, &format!("+ {} click", button_name), false, true).clicked() {
+                    m.steps.push(MacroStep::MouseDown(button_name.to_string()));
+                    m.steps.push(MacroStep::DelayMs(20));
+                    m.steps.push(MacroStep::MouseUp(button_name.to_string()));
+                }
+            }
+        });
+
+        /* Delays */
+        ui.add_space(4.0);
+        ui.label(RichText::new("Wait").size(12.0).color(COLOR_TEXT_MUTED));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for ms in [15_u32, 30, 50, 100, 250] {
+                if chip(ui, &format!("+ {} ms", ms), false, true).clicked() {
+                    m.steps.push(MacroStep::DelayMs(ms));
+                }
             }
         });
     });
@@ -490,12 +616,50 @@ fn format_egui_key(key: eframe::egui::Key) -> String {
     }
 }
 
-fn card_container<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    eframe::egui::Frame::none()
-        .fill(Color32::from_rgb(26, 26, 32))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 42, 50)))
-        .rounding(Rounding::same(9.0))
-        .inner_margin(eframe::egui::Margin::same(18.0))
-        .show(ui, add_contents)
-        .inner
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_kit::test_support::content_overflow;
+
+    const WIDTHS: [f32; 3] = [852.0, 1008.0, 1670.0];
+
+    fn sample_macro() -> MacroItem {
+        MacroItem {
+            id: "rapid".to_string(),
+            name: "Rapid Fire (LMB Spam)".to_string(),
+            repeat_count: 5,
+            trigger_mode: MacroTriggerMode::Once,
+            steps: vec![
+                MacroStep::MouseDown("Left".to_string()),
+                MacroStep::DelayMs(20),
+                MacroStep::MouseUp("Left".to_string()),
+                MacroStep::DelayMs(30),
+                MacroStep::KeyPress("Space".to_string()),
+            ],
+        }
+    }
+
+    #[test]
+    fn test_macro_view_fits_at_all_widths() {
+        let mut failures = Vec::new();
+        for &w in &WIDTHS {
+            let mut app = AtkControlApp::new();
+            app.macros = vec![sample_macro(), sample_macro()];
+            app.selected_macro_idx = Some(0);
+            let overflow = content_overflow(w, 780.0, |ui| render_macro_view(ui, &mut app));
+            if overflow > 1.0 {
+                failures.push(format!("{w}pt wide: overflow {overflow}pt"));
+            }
+        }
+        assert!(failures.is_empty(), "Macro view overflows: {failures:?}");
+    }
+
+    #[test]
+    fn test_macro_view_handles_empty_state() {
+        let mut app = AtkControlApp::new();
+        app.macros.clear();
+        app.selected_macro_idx = None;
+        let overflow = content_overflow(1008.0, 780.0, |ui| render_macro_view(ui, &mut app));
+        assert!(overflow <= 1.0, "Empty macro view overflows by {overflow}pt");
+    }
 }

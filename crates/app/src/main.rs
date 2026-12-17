@@ -14,14 +14,16 @@ mod preferences;
 mod sidebar;
 mod state;
 mod theme;
+mod toast;
 mod tray;
+mod ui_kit;
 mod views;
 mod worker;
 
 use state::{AtkControlApp, NavItem};
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, RichText, Rounding};
+use eframe::egui;
 
 /* Embedded high-res photos for all supported mouse families (White & Black variants) */
 const EMBEDDED_VXE_R1_WHITE_PNG: &[u8] = include_bytes!("../assets/mice/vxe_r1_white.png");
@@ -56,7 +58,7 @@ fn main() -> eframe::Result<()> {
     let start_minimized = std::env::args().any(|arg| arg == "--minimized" || arg == "-m");
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1160.0, 780.0])
+        .with_inner_size([1200.0, 800.0])
         .with_min_inner_size([980.0, 640.0])
         .with_title("OpenATK");
 
@@ -73,6 +75,8 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        centered: true,
+        persist_window: false,
         ..Default::default()
     };
 
@@ -209,18 +213,19 @@ impl eframe::App for AtkControlApp {
         }
 
         /* Reactive frame scheduling: avoids continuous 33 FPS GPU rendering while idle */
-        if self.status_message.is_some() {
-            /* Active toast message: tick down smoothly */
-            ctx.request_repaint_after(Duration::from_millis(100));
+        if self.toast.as_ref().is_some_and(|t| t.duration.is_some()) {
+            /* Active timed toast notification: animate progress bar smoothly */
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if is_window_focused {
             /* Gentle 1-second pulse for telemetry/battery while window is in foreground */
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
         /* Left sidebar (width 250px for spacious layout) with auto-scrolling when content overflows */
-        egui::SidePanel::left("left_sidebar")
+        let sidebar_right = egui::SidePanel::left("left_sidebar")
             .resizable(false)
             .exact_width(250.0)
+            .show_separator_line(true)
             .frame(
                 egui::Frame::none()
                     .fill(theme::COLOR_BG_SIDEBAR)
@@ -245,10 +250,14 @@ impl eframe::App for AtkControlApp {
                             });
                     });
                 });
-            });
+            })
+            .response
+            .rect
+            .right();
 
-        /* Bottom disclaimer inscription & change notifications */
-        egui::TopBottomPanel::bottom("bottom_disclaimer")
+        /* Static bottom disclaimer footer */
+        let footer_top = egui::TopBottomPanel::bottom("bottom_disclaimer")
+            .show_separator_line(true)
             .frame(
                 egui::Frame::none()
                     .fill(theme::COLOR_BG_CANVAS)
@@ -256,52 +265,16 @@ impl eframe::App for AtkControlApp {
             )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    /* Notification of changes strictly ABOVE the disclaimer text */
-                    if let Some((msg, time, is_err)) = &self.status_message {
-                        let timeout = if msg.contains("http") {
-                            Duration::from_secs(6)
-                        } else {
-                            Duration::from_secs(3)
-                        };
-                        if time.elapsed() < timeout {
-                            let bg_color = if *is_err {
-                                Color32::from_rgb(180, 45, 45)
-                            } else {
-                                Color32::from_rgb(32, 130, 80)
-                            };
-                            egui::Frame::none()
-                                .fill(bg_color)
-                                .rounding(Rounding::same(6.0))
-                                .inner_margin(egui::Margin::symmetric(14.0, 5.0))
-                                .show(ui, |ui| {
-                                    if let Some(idx) = msg.find("https://") {
-                                        let (prefix, url) = msg.split_at(idx);
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(prefix).color(Color32::WHITE).strong().size(12.5));
-                                            ui.hyperlink_to(
-                                                RichText::new(url)
-                                                    .color(Color32::from_rgb(205, 240, 255))
-                                                    .underline()
-                                                    .strong()
-                                                    .size(12.5),
-                                                url,
-                                            );
-                                        });
-                                    } else {
-                                        ui.label(RichText::new(msg).color(Color32::WHITE).strong().size(12.5));
-                                    }
-                                });
-                            ui.add_space(5.0);
-                        }
-                    }
-
                     ui.label(
                         egui::RichText::new("Unofficial Community Suite — Not an official ATK product")
                             .size(11.5)
-                            .color(Color32::from_gray(115)),
+                            .color(theme::COLOR_TEXT_DIM),
                     );
                 });
-            });
+            })
+            .response
+            .rect
+            .top();
 
         /* Main content canvas with vertical ScrollArea so content never gets cut off */
         egui::CentralPanel::default()
@@ -339,5 +312,13 @@ impl eframe::App for AtkControlApp {
                             });
                     });
             });
+
+        /* Floating bottom-center toast rendered over content without shifting layout */
+        let screen = ctx.screen_rect();
+        let toast_canvas = egui::Rect::from_min_max(
+            egui::Pos2::new(sidebar_right, screen.top()),
+            egui::Pos2::new(screen.right(), footer_top),
+        );
+        toast::render_toast_overlay(ctx, self, toast_canvas);
     }
 }

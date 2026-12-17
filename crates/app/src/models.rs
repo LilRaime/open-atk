@@ -42,13 +42,17 @@ pub enum DeviceAction {
     SetButton { btn_idx: u8, key_class: u8, val1: u8, val2: u8 },
     CommitProfile,
     RestoreDefaults,
+    FactoryReset,
     RefreshHardware,
     SwitchDevice(String),
 }
 
 pub enum DeviceUpdate {
     Disconnected,
-    DeviceList(Vec<DeviceEntry>),
+    DeviceList {
+        entries: Vec<DeviceEntry>,
+        active_id: Option<String>,
+    },
     Status {
         device_id: String,
         battery_pct: u8,

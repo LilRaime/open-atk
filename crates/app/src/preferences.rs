@@ -97,59 +97,112 @@ impl AppPreferences {
     }
 }
 
-/* Configure operating system startup registry or desktop file */
+/* Native Win32 registry helpers so startup toggling never spawns a slow reg.exe child process */
+#[cfg(windows)]
+mod windows_reg {
+    use std::os::windows::ffi::OsStrExt;
+
+    pub type Hkey = isize;
+    pub const HKEY_CURRENT_USER: Hkey = (0x8000_0001_u32 as i32) as isize;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: Hkey,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut Hkey,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: Hkey,
+            lp_value_name: *const u16,
+            reserved: u32,
+            dw_type: u32,
+            lp_data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegDeleteValueW(hkey: Hkey, lp_value_name: *const u16) -> i32;
+        fn RegCloseKey(hkey: Hkey) -> i32;
+    }
+
+    pub fn to_wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn set_run_key(enabled: bool, exe_path: &str) {
+        let sub_key = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let val_name = to_wide("OpenATK");
+        let mut hkey: Hkey = 0;
+
+        unsafe {
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                sub_key.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            ) == ERROR_SUCCESS
+            {
+                if enabled {
+                    let cmd = format!("\"{}\" --minimized", exe_path);
+                    let wide_cmd = to_wide(&cmd);
+                    let byte_len = (wide_cmd.len() * std::mem::size_of::<u16>()) as u32;
+                    let _ = RegSetValueExW(
+                        hkey,
+                        val_name.as_ptr(),
+                        0,
+                        REG_SZ,
+                        wide_cmd.as_ptr() as *const u8,
+                        byte_len,
+                    );
+                } else {
+                    let _ = RegDeleteValueW(hkey, val_name.as_ptr());
+                }
+                let _ = RegCloseKey(hkey);
+            }
+        }
+    }
+}
+
+/* Configure operating system startup registry or desktop file off the UI thread */
 pub fn set_system_autorun(enabled: bool) {
     #[cfg(windows)]
     {
         if let Ok(exe_path) = std::env::current_exe() {
-            let exe_str = exe_path.to_string_lossy();
-            if enabled {
-                let val = format!("\"{}\" --minimized", exe_str);
-                let _ = std::process::Command::new("reg")
-                    .args([
-                        "add",
-                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/v",
-                        "OpenATK",
-                        "/t",
-                        "REG_SZ",
-                        "/d",
-                        &val,
-                        "/f",
-                    ])
-                    .status();
-            } else {
-                let _ = std::process::Command::new("reg")
-                    .args([
-                        "delete",
-                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/v",
-                        "OpenATK",
-                        "/f",
-                    ])
-                    .status();
-            }
+            let exe_str = exe_path.to_string_lossy().into_owned();
+            std::thread::spawn(move || {
+                windows_reg::set_run_key(enabled, &exe_str);
+            });
         }
     }
 
     #[cfg(not(windows))]
     {
-        if let Some(config_dir) = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-        {
-            let autostart_dir = config_dir.join("autostart");
-            let _ = std::fs::create_dir_all(&autostart_dir);
-            let dest = autostart_dir.join("open-atk.desktop");
-            if enabled {
-                let desktop_entry = "[Desktop Entry]\nName=OpenATK\nExec=open-atk --minimized\nType=Application\nHidden=false\n";
-                let _ = std::fs::write(dest, desktop_entry);
-            } else {
-                let _ = std::fs::remove_file(dest);
+        std::thread::spawn(move || {
+            if let Some(config_dir) = std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+                })
+            {
+                let autostart_dir = config_dir.join("autostart");
+                let _ = std::fs::create_dir_all(&autostart_dir);
+                let dest = autostart_dir.join("open-atk.desktop");
+                if enabled {
+                    let desktop_entry = "[Desktop Entry]\nName=OpenATK\nExec=open-atk --minimized\nType=Application\nHidden=false\n";
+                    let _ = std::fs::write(dest, desktop_entry);
+                } else {
+                    let _ = std::fs::remove_file(dest);
+                }
             }
-        }
+        });
     }
 }
 
@@ -157,6 +210,9 @@ pub fn set_system_autorun(enabled: bool) {
 pub fn show_desktop_notification(title: &str, message: &str) {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let script = format!(
             "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
              $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
@@ -169,6 +225,7 @@ pub fn show_desktop_notification(title: &str, message: &str) {
             message.replace('\'', "''")
         );
         let _ = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
             .spawn();
     }
@@ -178,5 +235,18 @@ pub fn show_desktop_notification(title: &str, message: &str) {
         let _ = std::process::Command::new("notify-send")
             .args(["-u", "critical", "-a", "OpenATK", title, message])
             .spawn();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::windows_reg;
+
+    #[test]
+    fn test_windows_reg_encoding_and_hkey() {
+        let wide = windows_reg::to_wide("OpenATK");
+        assert_eq!(wide.last(), Some(&0_u16));
+        assert_eq!(wide.len(), 8);
+        assert_eq!(windows_reg::HKEY_CURRENT_USER as u32, 0x8000_0001_u32);
     }
 }

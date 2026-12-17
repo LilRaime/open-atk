@@ -136,64 +136,77 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: IconType, color: Color32) 
             painter.circle_stroke(c, hole_r, stroke);
         }
         IconType::Battery { pct, charging } => {
-            let bat_color = if charging {
-                Color32::from_rgb(0, 220, 120) /* Bright green when charging */
-            } else if pct < 20 {
-                Color32::from_rgb(235, 75, 75) /* Red when low battery (< 20%) */
-            } else {
-                color
-            };
-
-            /* Battery body rectangle (perfectly centered at c.y) */
-            let body_w = (rect.width() - 4.0).clamp(16.0, 24.0);
-            let body_h = (rect.height() - 4.0).clamp(10.0, 14.0);
+            /* Honor caller color so header/device states control calm monochrome, sage, or crimson tint */
+            let body_w = (rect.width() - 3.5).clamp(15.0, 20.0);
+            let body_h = (rect.height() - 2.0).clamp(9.0, 12.0);
             let body_rect = Rect::from_center_size(Pos2::new(c.x - 1.2, c.y), Vec2::new(body_w, body_h));
-            painter.rect_stroke(body_rect, Rounding::same(2.5), Stroke::new(1.3_f32, bat_color));
+            painter.rect_stroke(body_rect, Rounding::same(2.2), Stroke::new(1.2_f32, color));
 
             /* Positive terminal nub */
             let nub = Rect::from_min_size(
-                Pos2::new(body_rect.max.x + 1.2, c.y - body_h * 0.25),
-                Vec2::new(2.2, body_h * 0.5),
+                Pos2::new(body_rect.max.x + 1.1, c.y - body_h * 0.22),
+                Vec2::new(2.0, body_h * 0.44),
             );
-            painter.rect_filled(nub, Rounding::same(0.8), bat_color);
+            painter.rect_filled(nub, Rounding::same(0.8), color);
 
-            /* Fill level indicator */
-            let fill_pct = (pct as f32 / 100.0).clamp(0.06, 1.0);
-            let inner_w = (body_w - 3.4) * fill_pct;
-            let fill_rect = Rect::from_min_size(
-                Pos2::new(body_rect.min.x + 1.7, body_rect.min.y + 1.7),
-                Vec2::new(inner_w, body_h - 3.4),
-            );
-            painter.rect_filled(fill_rect, Rounding::same(1.2), bat_color);
+            /* Inner charge bar when battery > 0% */
+            if pct > 0 {
+                let fill_pct = (pct as f32 / 100.0).clamp(0.12, 1.0);
+                let inner_w = (body_w - 3.6) * fill_pct;
+                let fill_rect = Rect::from_min_size(
+                    Pos2::new(body_rect.min.x + 1.8, body_rect.min.y + 1.8),
+                    Vec2::new(inner_w, body_h - 3.6),
+                );
+                painter.rect_filled(fill_rect, Rounding::same(1.0), color);
+            }
+
+            /* Crisp miniature lightning bolt cutout inside battery while charging */
+            if charging {
+                let bc = body_rect.center();
+                let bolt = Stroke::new(1.25_f32, Color32::from_rgb(18, 22, 20));
+                painter.line_segment(
+                    [Pos2::new(bc.x + 1.0, bc.y - 3.0), Pos2::new(bc.x - 1.3, bc.y + 0.1)],
+                    bolt,
+                );
+                painter.line_segment(
+                    [Pos2::new(bc.x - 1.3, bc.y + 0.1), Pos2::new(bc.x + 1.3, bc.y + 0.1)],
+                    bolt,
+                );
+                painter.line_segment(
+                    [Pos2::new(bc.x + 1.3, bc.y + 0.1), Pos2::new(bc.x - 1.0, bc.y + 3.0)],
+                    bolt,
+                );
+            }
         }
         IconType::Cable => {
-            let stroke = Stroke::new(1.35_f32, color);
-            /* Small connector plug */
-            let plug_w = s * 0.42;
-            let plug_h = s * 0.65;
-            let plug = Rect::from_center_size(
-                Pos2::new(c.x - s * 0.65, c.y),
-                Vec2::new(plug_w, plug_h),
-            );
-            painter.rect_stroke(plug, Rounding::same(1.5), stroke);
-            /* Plug pin connector */
+            /* Clean vertical electrical plug icon matching the sidebar header states mockup */
+            let stroke = Stroke::new(1.25_f32, color);
             painter.line_segment(
-                [Pos2::new(plug.max.x, c.y), Pos2::new(plug.max.x + 2.2, c.y)],
+                [Pos2::new(c.x - 2.2, c.y - 5.2), Pos2::new(c.x - 2.2, c.y - 2.6)],
                 stroke,
             );
-            /* Smooth S-curve cable wire */
-            let start_x = plug.max.x + 2.2;
-            let end_x = c.x + s * 0.82;
-            let steps = 16;
-            for i in 0..steps {
-                let f1 = i as f32 / steps as f32;
-                let f2 = (i + 1) as f32 / steps as f32;
-                let x1 = start_x + (end_x - start_x) * f1;
-                let x2 = start_x + (end_x - start_x) * f2;
-                let y1 = c.y + (f1 * std::f32::consts::TAU).sin() * (s * 0.42);
-                let y2 = c.y + (f2 * std::f32::consts::TAU).sin() * (s * 0.42);
-                painter.line_segment([Pos2::new(x1, y1), Pos2::new(x2, y2)], stroke);
-            }
+            painter.line_segment(
+                [Pos2::new(c.x + 2.2, c.y - 5.2), Pos2::new(c.x + 2.2, c.y - 2.6)],
+                stroke,
+            );
+            let head = Rect::from_min_max(
+                Pos2::new(c.x - 3.8, c.y - 2.6),
+                Pos2::new(c.x + 3.8, c.y + 2.6),
+            );
+            painter.rect_stroke(
+                head,
+                Rounding {
+                    nw: 1.0,
+                    ne: 1.0,
+                    sw: 3.5,
+                    se: 3.5,
+                },
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y + 2.6), Pos2::new(c.x, c.y + 5.6)],
+                stroke,
+            );
         }
         IconType::Bluetooth => {
             let stroke = Stroke::new(1.4_f32, color);
@@ -402,7 +415,7 @@ pub fn draw_param_icon(ui: &mut eframe::egui::Ui, icon: ParamIcon) {
         ParamIcon::Sleep => {
             /* Crescent moon icon */
             p.circle_filled(c, 5.8, col);
-            p.circle_filled(Pos2::new(c.x + 2.6, c.y - 2.0), 5.0, Color32::from_rgb(20, 20, 24));
+            p.circle_filled(Pos2::new(c.x + 2.6, c.y - 2.0), 5.0, crate::theme::COLOR_CARD_BG);
         }
         ParamIcon::Lod => {
             /* Vertical height gap indicator with downward arrow to surface */

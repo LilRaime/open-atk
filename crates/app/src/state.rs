@@ -6,6 +6,7 @@ pub use crate::models::*;
 pub use crate::preferences::*;
 pub use crate::worker::APP_FOCUSED;
 
+use crate::toast::{ToastKind, ToastMessage, ToastUndo};
 use crate::worker::spawn_device_worker;
 use atk_device::ConnectionMode;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -15,7 +16,7 @@ pub struct AtkControlApp {
     pub active_nav: NavItem,
     pub mouse: MouseData,
     pub connected: bool,
-    pub status_message: Option<(String, Instant, bool)>,
+    pub toast: Option<ToastMessage>,
     pub last_poll: Instant,
     pub selected_button_idx: Option<usize>,
     pub mouse_color: MouseColor,
@@ -33,6 +34,7 @@ pub struct AtkControlApp {
     pub device_list: Vec<DeviceEntry>,
     pub selected_device_idx: usize,
     pub selected_device_id: String,
+    pub pending_switch_id: Option<String>,
     pub device_selector_open: bool,
     pub action_tx: Option<Sender<DeviceAction>>,
     pub update_rx: Option<Receiver<DeviceUpdate>>,
@@ -43,6 +45,7 @@ pub struct AtkControlApp {
     pub new_macro_delay_input: u32,
     pub last_low_battery_warn: Option<Instant>,
     pub color_picker_open_stage: Option<u8>,
+    pub factory_reset_modal_open: bool,
     pub is_minimized_to_tray: bool,
     pub startup_time: Instant,
     pub initial_trim_done: bool,
@@ -98,6 +101,7 @@ impl AtkControlApp {
             self.selected_device_idx = idx;
             let dev = self.device_list[idx].clone();
             self.selected_device_id = dev.id.clone();
+            self.pending_switch_id = Some(dev.id.clone());
             self.mouse.model_name = dev.model_name;
             self.mouse.mode = dev.mode;
             self.mouse.battery_pct = dev.battery_pct;
@@ -173,7 +177,7 @@ impl AtkControlApp {
             active_nav: NavItem::KeyChange,
             mouse: MouseData::default(),
             connected: false,
-            status_message: None,
+            toast: None,
             last_poll: Instant::now(),
             selected_button_idx: None,
             mouse_color: initial_color,
@@ -191,7 +195,8 @@ impl AtkControlApp {
             device_list: Vec::new(),
             selected_device_idx: 0,
             selected_device_id: String::new(),
-            device_selector_open: false,
+            pending_switch_id: None,
+            device_selector_open: true,
             action_tx: Some(action_tx),
             update_rx: Some(update_rx),
             macros: default_macros,
@@ -201,6 +206,7 @@ impl AtkControlApp {
             new_macro_delay_input: 50,
             last_low_battery_warn: None,
             color_picker_open_stage: None,
+            factory_reset_modal_open: false,
             is_minimized_to_tray: false,
             startup_time: Instant::now(),
             initial_trim_done: false,
@@ -224,20 +230,58 @@ impl AtkControlApp {
                     self.mouse.is_charging = false;
                     self.selected_device_idx = 0;
                     self.selected_device_id.clear();
+                    self.pending_switch_id = None;
                 }
-                DeviceUpdate::DeviceList(mut list) => {
+                DeviceUpdate::DeviceList { entries: mut list, active_id } => {
                     /* Apply persistent user color preferences for each detected device */
                     for entry in &mut list {
                         entry.color = self.preferences.get_color(&entry.id, &entry.model_name);
                     }
                     self.device_list = list;
                     self.connected = !self.device_list.is_empty();
-                    /* If we previously selected a device by ID, preserve that exact device selection */
-                    if !self.selected_device_id.is_empty() {
-                        if let Some(pos) = self.device_list.iter().position(|e| e.id == self.selected_device_id) {
-                            self.selected_device_idx = pos;
+
+                    /* Clear pending user switch once confirmed by worker or if target vanished */
+                    if let Some(ref pid) = self.pending_switch_id {
+                        if active_id.as_deref() == Some(pid.as_str())
+                            || !self.device_list.iter().any(|e| &e.id == pid)
+                        {
+                            self.pending_switch_id = None;
                         }
                     }
+
+                    if self.pending_switch_id.is_none() {
+                        if let Some(ref aid) = active_id {
+                            if let Some(pos) = self.device_list.iter().position(|e| &e.id == aid) {
+                                self.selected_device_idx = pos;
+                                self.selected_device_id = aid.clone();
+                            } else if !self.selected_device_id.is_empty() {
+                                if let Some(pos) = self.device_list.iter().position(|e| e.id == self.selected_device_id) {
+                                    self.selected_device_idx = pos;
+                                } else {
+                                    self.selected_device_idx = 0;
+                                }
+                            } else {
+                                self.selected_device_idx = 0;
+                            }
+                        } else if !self.selected_device_id.is_empty() {
+                            if let Some(pos) = self.device_list.iter().position(|e| e.id == self.selected_device_id) {
+                                self.selected_device_idx = pos;
+                            } else {
+                                self.selected_device_idx = 0;
+                            }
+                        } else {
+                            self.selected_device_idx = 0;
+                        }
+                    } else if !self.selected_device_id.is_empty() {
+                        if let Some(pos) = self.device_list.iter().position(|e| e.id == self.selected_device_id) {
+                            self.selected_device_idx = pos;
+                        } else {
+                            self.selected_device_idx = 0;
+                        }
+                    } else {
+                        self.selected_device_idx = 0;
+                    }
+
                     if self.selected_device_idx >= self.device_list.len() {
                         self.selected_device_idx = 0;
                     }
@@ -250,6 +294,15 @@ impl AtkControlApp {
                             self.mouse.is_charging = selected.is_charging || selected.mode == ConnectionMode::Wired;
                         }
                         self.mouse_color = selected.color;
+                    }
+                    if self.pending_switch_id.is_none()
+                        && !self.selected_device_id.is_empty()
+                        && active_id.as_deref() != Some(self.selected_device_id.as_str())
+                    {
+                        self.pending_switch_id = Some(self.selected_device_id.clone());
+                        if let Some(tx) = &self.action_tx {
+                            let _ = tx.send(DeviceAction::SwitchDevice(self.selected_device_id.clone()));
+                        }
                     }
                 }
                 DeviceUpdate::Status {
@@ -309,6 +362,15 @@ impl AtkControlApp {
                     button_mappings,
                 } => {
                     self.connected = true;
+                    if self.pending_switch_id.as_deref() == Some(device_id.as_str()) {
+                        self.pending_switch_id = None;
+                    }
+                    if self.pending_switch_id.is_none() && self.selected_device_id != device_id {
+                        if let Some(pos) = self.device_list.iter().position(|e| e.id == device_id) {
+                            self.selected_device_idx = pos;
+                            self.selected_device_id = device_id.clone();
+                        }
+                    }
                     let is_target_selected = self.selected_device_id.is_empty() || self.selected_device_id == device_id;
                     if let Some(entry) = self.device_list.iter_mut().find(|e| e.id == device_id) {
                         let name_upper = model_name.to_uppercase();
@@ -409,7 +471,7 @@ impl AtkControlApp {
         self.drain_device_updates();
     }
 
-    pub fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
+    pub fn push_toast(&mut self, msg: impl Into<String>, kind: ToastKind, undo: Option<ToastUndo>) {
         let text = msg.into();
         let dev_name = self.active_device_name();
 
@@ -432,14 +494,53 @@ impl AtkControlApp {
         } else {
             clean_text.to_string()
         };
-        self.status_message = Some((formatted, Instant::now(), is_error));
+        self.toast = Some(ToastMessage::new(formatted, kind, undo));
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
+        let kind = if is_error {
+            ToastKind::Error
+        } else {
+            ToastKind::Success
+        };
+        self.push_toast(msg, kind, None);
+    }
+
+    pub fn set_info(&mut self, msg: impl Into<String>) {
+        self.push_toast(msg, ToastKind::Info, None);
+    }
+
+    pub fn set_success_with_undo(&mut self, msg: impl Into<String>, undo: ToastUndo) {
+        self.push_toast(msg, ToastKind::Success, Some(undo));
+    }
+
+    pub fn apply_toast_undo(&mut self, undo: ToastUndo) {
+        match undo {
+            ToastUndo::RestoreButtons(prev_actions) => {
+                for (idx, act) in prev_actions.iter().enumerate() {
+                    if idx == 0 {
+                        continue;
+                    }
+                    let cur = self
+                        .mouse
+                        .buttons
+                        .get(idx)
+                        .map(|b| b.action.as_str())
+                        .unwrap_or("");
+                    if cur != act {
+                        self.apply_button_mapping(idx, act);
+                    }
+                }
+                self.set_status("Button mappings restored", false);
+            }
+        }
     }
 
     pub fn refresh_hardware(&mut self) {
         if let Some(tx) = &self.action_tx {
             let _ = tx.send(DeviceAction::RefreshHardware);
         }
-        self.set_status("Refreshing hardware from mouse...", false);
+        self.set_info("Refreshing device...");
     }
 
     /* Check if battery is low and deliver a desktop toast notification */
@@ -768,7 +869,7 @@ impl AtkControlApp {
             }
 
             let title = self.mouse.buttons.get(btn_idx).map(|b| b.title).unwrap_or("Button");
-            self.set_status(format!("{} bound to {} (Active in all games/apps)", title, action), false);
+            self.set_status(format!("{} bound to {}", title, action), false);
             return;
         }
 
@@ -797,6 +898,13 @@ impl AtkControlApp {
     }
 
     pub fn restore_defaults(&mut self) {
+        let prev_actions: Vec<String> = self
+            .mouse
+            .buttons
+            .iter()
+            .map(|b| b.action.clone())
+            .collect();
+
         {
             let bindings = crate::macro_player::get_global_macro_bindings();
             if let Ok(mut guard) = bindings.write() {
@@ -810,6 +918,190 @@ impl AtkControlApp {
         if let Some(tx) = &self.action_tx {
             let _ = tx.send(DeviceAction::RestoreDefaults);
         }
-        self.set_status("All button mappings restored to factory defaults", false);
+        self.set_success_with_undo(
+            "Buttons restored to default",
+            ToastUndo::RestoreButtons(prev_actions),
+        );
+    }
+
+    /* Full factory reset across DPI stages, polling rate, sensor/radio tuning, LEDs, and buttons */
+    pub fn factory_reset(&mut self) {
+        {
+            let bindings = crate::macro_player::get_global_macro_bindings();
+            if let Ok(mut guard) = bindings.write() {
+                guard.clear();
+            };
+        }
+
+        self.mouse.polling_rate = 1000;
+        self.mouse.stage_count = 4;
+        self.mouse.active_stage = 1;
+        self.mouse.stages_dpi = vec![(400, 400), (800, 800), (1600, 1600), (3200, 3200)];
+        self.mouse.stage_colors = vec![
+            (155, 93, 229),
+            (255, 255, 255),
+            (0, 180, 255),
+            (255, 0, 128),
+        ];
+        self.mouse.independent_xy = vec![false; 6];
+        self.mouse.lod_code = 1;
+        self.mouse.debounce_ms = 4;
+        self.mouse.motion_sync = true;
+        self.mouse.straight_line_correction = false;
+        self.mouse.ripple_control = false;
+        self.mouse.ultra_long_range = false;
+        self.mouse.sleep_time_idx = 1;
+        self.mouse.dpi_light_mode = 0;
+        self.mouse.dpi_light_brightness = 2;
+        self.mouse.dpi_light_speed = 1;
+        for btn in &mut self.mouse.buttons {
+            btn.action = btn.title.to_string();
+        }
+
+        self.color_picker_open_stage = None;
+        self.selected_button_idx = None;
+        self.factory_reset_modal_open = false;
+
+        if let Some(tx) = &self.action_tx {
+            let _ = tx.send(DeviceAction::FactoryReset);
+        }
+        self.set_status("Factory defaults restored", false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply_updates(app: &mut AtkControlApp, updates: Vec<DeviceUpdate>) {
+        let (tx, rx) = channel();
+        for u in updates {
+            let _ = tx.send(u);
+        }
+        app.update_rx = Some(rx);
+        app.drain_device_updates();
+    }
+
+    fn make_entry(id: &str, name: &str, mode: ConnectionMode, battery_pct: u8) -> DeviceEntry {
+        DeviceEntry {
+            id: id.to_string(),
+            model_name: name.to_string(),
+            mode,
+            battery_pct,
+            is_charging: mode == ConnectionMode::Wired,
+            color: MouseColor::White,
+        }
+    }
+
+    fn make_full_refresh(id: &str, name: &str, stages_dpi: Vec<(u32, u32)>) -> DeviceUpdate {
+        DeviceUpdate::FullRefresh {
+            device_id: id.to_string(),
+            model_name: name.to_string(),
+            vendor_id: 0x3554,
+            product_id: 0xF58F,
+            cid: 2,
+            mid: 32,
+            firmware: "v3.15".to_string(),
+            battery_pct: 95,
+            is_charging: true,
+            voltage_mv: 4180,
+            rf_id: "00 00 00".to_string(),
+            polling_rate: 1000,
+            active_stage: 0,
+            stage_count: stages_dpi.len() as u8,
+            stages_dpi,
+            stage_colors: vec![(255, 255, 255)],
+            lod_code: 1,
+            debounce_ms: 4,
+            motion_sync: true,
+            straight_line_correction: false,
+            ripple_control: false,
+            ultra_long_range: false,
+            sleep_time_idx: 1,
+            dpi_light_mode: 0,
+            dpi_light_brightness: 2,
+            dpi_light_speed: 1,
+            button_mappings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_device_list_syncs_selection_to_worker_active_id() {
+        let mut app = AtkControlApp::new();
+        app.action_tx = None;
+        let wireless_id = "hid://wireless-dongle".to_string();
+        let wired_id = "hid://wired-mouse".to_string();
+
+        apply_updates(
+            &mut app,
+            vec![DeviceUpdate::DeviceList {
+                entries: vec![make_entry(&wireless_id, "VXE R1 PRO MAX", ConnectionMode::WirelessDongle, 90)],
+                active_id: Some(wireless_id.clone()),
+            }],
+        );
+        assert_eq!(app.selected_device_id, wireless_id);
+
+        apply_updates(
+            &mut app,
+            vec![
+                DeviceUpdate::DeviceList {
+                    entries: vec![
+                        make_entry(&wired_id, "VXE R1SE+", ConnectionMode::Wired, 95),
+                        make_entry(&wireless_id, "VXE R1 PRO MAX", ConnectionMode::WirelessDongle, 90),
+                    ],
+                    active_id: Some(wired_id.clone()),
+                },
+                make_full_refresh(&wired_id, "VXE R1SE+", vec![(1600, 1600)]),
+            ],
+        );
+
+        assert_eq!(app.selected_device_idx, 0);
+        assert_eq!(app.selected_device_id, wired_id);
+        assert_eq!(app.mouse.stages_dpi, vec![(1600, 1600)]);
+    }
+
+    #[test]
+    fn test_pending_user_switch_not_clobbered_by_stale_device_list() {
+        let mut app = AtkControlApp::new();
+        app.action_tx = None;
+        let dev_a = "hid://dev-a".to_string();
+        let dev_b = "hid://dev-b".to_string();
+
+        apply_updates(
+            &mut app,
+            vec![DeviceUpdate::DeviceList {
+                entries: vec![
+                    make_entry(&dev_a, "VXE R1SE+", ConnectionMode::Wired, 95),
+                    make_entry(&dev_b, "VXE R1 PRO MAX", ConnectionMode::WirelessDongle, 90),
+                ],
+                active_id: Some(dev_a.clone()),
+            }],
+        );
+
+        app.select_device(1);
+        assert_eq!(app.selected_device_id, dev_b);
+        assert_eq!(app.pending_switch_id.as_deref(), Some(dev_b.as_str()));
+
+        /* Stale periodic list still reporting dev_a as active must not override pending switch to dev_b */
+        apply_updates(
+            &mut app,
+            vec![DeviceUpdate::DeviceList {
+                entries: vec![
+                    make_entry(&dev_a, "VXE R1SE+", ConnectionMode::Wired, 95),
+                    make_entry(&dev_b, "VXE R1 PRO MAX", ConnectionMode::WirelessDongle, 90),
+                ],
+                active_id: Some(dev_a.clone()),
+            }],
+        );
+        assert_eq!(app.selected_device_id, dev_b);
+        assert_eq!(app.pending_switch_id.as_deref(), Some(dev_b.as_str()));
+
+        /* Confirmation via FullRefresh for dev_b clears pending_switch_id */
+        apply_updates(
+            &mut app,
+            vec![make_full_refresh(&dev_b, "VXE R1 PRO MAX", vec![(800, 800)])],
+        );
+        assert_eq!(app.selected_device_id, dev_b);
+        assert!(app.pending_switch_id.is_none());
     }
 }

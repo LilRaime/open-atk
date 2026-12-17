@@ -80,7 +80,7 @@ pub struct DeviceStatusJson {
 fn format_usb_vid_pid(vid: u16, pid: u16) -> String {
     match pid {
         0xF58A => format!("0x{vid:04X} / 0x{pid:04X} (Compx Nordic 1K)"),
-        0xF58C => format!("0x{vid:04X} / 0x{pid:04X} (Nordic 4K/8K)"),
+        0xF58C => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 Pro Max Wired)"),
         0xF58E => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1SE+ Wireless)"),
         0xF58F => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1SE+ Wired)"),
         0xF588 => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 Pro Wireless)"),
@@ -353,7 +353,7 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
         }
         card = card.key_value("Quick Target", theme.cyan(&format!("vxectl -d {} status", target.index)));
 
-        card = card.blank().footer("vxectl v0.1.0");
+        card = card.blank().footer(concat!("vxectl v", env!("CARGO_PKG_VERSION")));
         print!("{}", card.render());
         return;
     }
@@ -499,7 +499,7 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
         }
     }
 
-    card = card.blank().footer("vxectl v0.1.0");
+    card = card.blank().footer(concat!("vxectl v", env!("CARGO_PKG_VERSION")));
     print!("{}", card.render());
 }
 
@@ -564,7 +564,7 @@ pub fn show_all_batteries(devices: &[CliDeviceInfo], hid_mgr: &HidManager, json:
             let label = format!("[{}] {}", dev_info.index, dev_info.model_name);
             card = card.key_value(label, bat_str);
         }
-        card = card.blank().footer("vxectl v0.1.0");
+        card = card.blank().footer(concat!("vxectl v", env!("CARGO_PKG_VERSION")));
         print!("{}", card.render());
     }
 }

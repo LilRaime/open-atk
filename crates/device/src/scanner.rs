@@ -2,8 +2,8 @@
 
 use atk_hid::{HidDeviceInfo, HidManager};
 use atk_protocol::constants::{
-    ATK_USAGE_PAGE_CONFIG, PRODUCT_ID_R1_PRO_MAX_WIRED, PRODUCT_ID_R1_PRO_MAX_WIRELESS,
-    VENDOR_ID_ATK, VENDOR_ID_ATK_ALT,
+    ATK_USAGE_CONFIG, ATK_USAGE_PAGE_CONFIG, PRODUCT_ID_R1_PRO_MAX_WIRED,
+    PRODUCT_ID_R1_PRO_MAX_WIRELESS, VENDOR_ID_ATK, VENDOR_ID_ATK_ALT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,13 +23,14 @@ pub struct DiscoveredDevice {
 pub struct DeviceScanner;
 
 impl DeviceScanner {
-    /* Discovers all ATK / VXE devices, filtering specifically for the configuration collection (UsagePage 0xFF02) */
+    /* Discovers all ATK / VXE devices, filtering specifically for the configuration collection (UsagePage 0xFF02, Usage 0x0002) */
     pub fn scan_config_channels(hid_mgr: &HidManager) -> Vec<DiscoveredDevice> {
         let mut found = Vec::new();
 
         for dev in hid_mgr.list_devices() {
             let is_atk_vid = dev.vendor_id == VENDOR_ID_ATK || dev.vendor_id == VENDOR_ID_ATK_ALT;
-            let is_config_channel = dev.usage_page == ATK_USAGE_PAGE_CONFIG;
+            let is_config_channel = dev.usage_page == ATK_USAGE_PAGE_CONFIG
+                && (dev.usage == ATK_USAGE_CONFIG || dev.usage == 0);
 
             if is_atk_vid && is_config_channel {
                 let path_lower = dev.path.to_lowercase();
@@ -103,6 +104,26 @@ impl DeviceScanner {
         (name, mode)
     }
 
+    /* Returns true if the resolved device name is a generic receiver or dongle placeholder */
+    pub fn is_generic_device_name(name: &str) -> bool {
+        let upper = name.to_uppercase();
+        upper.contains("GAMING MOUSE") || upper.contains("DONGLE") || upper.contains("RECEIVER")
+    }
+
+    /* Suppresses an offline wireless dongle when a wired mouse is connected, while keeping active second wireless mice */
+    pub fn should_suppress_idle_dongle(
+        has_wired: bool,
+        wired_names: &[String],
+        dongle_name: &str,
+        dongle_online: bool,
+    ) -> bool {
+        if !has_wired || dongle_online {
+            return false;
+        }
+        Self::is_generic_device_name(dongle_name)
+            || wired_names.iter().any(|w| w.eq_ignore_ascii_case(dongle_name))
+    }
+
     /* Discovers all candidate ATK VXE interfaces connected to the system */
     pub fn scan_all(hid_mgr: &HidManager) -> Vec<DiscoveredDevice> {
         let mut found = Vec::new();
@@ -147,6 +168,49 @@ mod tests {
         );
         assert_eq!(mode, ConnectionMode::Wired);
         assert_eq!(name, "VXE R1SE+");
+    }
+
+    #[test]
+    fn test_suppress_idle_generic_dongle_when_wired_r1se_plus_connected() {
+        let wired_names = vec!["VXE R1SE+".to_string()];
+        assert!(DeviceScanner::should_suppress_idle_dongle(
+            true,
+            &wired_names,
+            "VXE Gaming Mouse",
+            false
+        ));
+    }
+
+    #[test]
+    fn test_keep_active_second_wireless_mouse_when_wired_connected() {
+        let wired_names = vec!["VXE R1SE+".to_string()];
+        assert!(!DeviceScanner::should_suppress_idle_dongle(
+            true,
+            &wired_names,
+            "VXE Gaming Mouse",
+            true
+        ));
+    }
+
+    #[test]
+    fn test_keep_sleeping_dongle_when_no_wired_connected() {
+        assert!(!DeviceScanner::should_suppress_idle_dongle(
+            false,
+            &[],
+            "VXE Gaming Mouse",
+            false
+        ));
+    }
+
+    #[test]
+    fn test_suppress_same_model_idle_dongle_when_wired() {
+        let wired_names = vec!["VXE R1 PRO MAX".to_string()];
+        assert!(DeviceScanner::should_suppress_idle_dongle(
+            true,
+            &wired_names,
+            "VXE R1 PRO MAX",
+            false
+        ));
     }
 }
 

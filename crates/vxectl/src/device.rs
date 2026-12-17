@@ -107,6 +107,18 @@ pub fn scan_all_devices(hid_mgr: &HidManager) -> Vec<CliDeviceInfo> {
         ConnectionMode::Unknown => 3,
     });
     let has_wired = channels.iter().any(|c| c.mode == ConnectionMode::Wired);
+    let wired_names: Vec<String> = channels
+        .iter()
+        .filter(|c| c.mode == ConnectionMode::Wired)
+        .map(|c| {
+            DeviceScanner::resolve_device_name_and_mode(
+                c.info.vendor_id,
+                c.info.product_id,
+                c.info.product_string.as_deref(),
+            )
+            .0
+        })
+        .collect();
     let mut devices = Vec::new();
 
     let channel_list = channels.clone();
@@ -117,31 +129,27 @@ pub fn scan_all_devices(hid_mgr: &HidManager) -> Vec<CliDeviceInfo> {
             target.info.product_string.as_deref(),
         );
 
-        /* If a wired mouse is plugged in, check whether wireless dongles of the SAME model family are currently idle */
-        if has_wired && target.mode == ConnectionMode::WirelessDongle {
-            let same_model_wired_exists = channels.iter().any(|c| {
-                if c.mode != ConnectionMode::Wired {
-                    return false;
-                }
-                let (w_name, _) = DeviceScanner::resolve_device_name_and_mode(
-                    c.info.vendor_id,
-                    c.info.product_id,
-                    c.info.product_string.as_deref(),
-                );
-                w_name.eq_ignore_ascii_case(&resolved_name)
-            });
+        let opened_dev = AtkDevice::open_with_info(hid_mgr, target.info.clone(), target.mode).ok();
 
-            if same_model_wired_exists {
-                let mut is_active_dongle = false;
-                if let Ok(dev) = AtkDevice::open_with_info(hid_mgr, target.info.clone(), target.mode) {
-                    if let Ok(rcv) = dev.query_receiver() {
-                        is_active_dongle = rcv.online;
-                    }
-                }
-                if !is_active_dongle {
-                    /* Suppress duplicate idle wireless dongle when this exact model is plugged in via USB cable to charge */
-                    continue;
-                }
+        /* If a wired mouse is plugged in, suppress idle generic or matching wireless dongles */
+        if has_wired
+            && target.mode == ConnectionMode::WirelessDongle
+            && DeviceScanner::should_suppress_idle_dongle(has_wired, &wired_names, &resolved_name, false)
+        {
+            let is_active_dongle = match &opened_dev {
+                Some(dev) => match dev.query_receiver() {
+                    Ok(rcv) => rcv.online,
+                    Err(_) => dev.query_battery().map(|(b, _)| b.percentage > 0).unwrap_or(false),
+                },
+                None => false,
+            };
+            if DeviceScanner::should_suppress_idle_dongle(
+                has_wired,
+                &wired_names,
+                &resolved_name,
+                is_active_dongle,
+            ) {
+                continue;
             }
         }
 
@@ -150,7 +158,7 @@ pub fn scan_all_devices(hid_mgr: &HidManager) -> Vec<CliDeviceInfo> {
         let mut battery_info = None;
 
         /* Try querying live identity & battery to refine the model name */
-        if let Ok(dev) = AtkDevice::open_with_info(hid_mgr, target.info.clone(), target.mode) {
+        if let Some(dev) = &opened_dev {
             let mut fw_ver = String::new();
             if let Ok(fw) = dev.query_firmware() {
                 fw_ver = fw;
@@ -331,7 +339,7 @@ pub fn show_device_list(devices: &[CliDeviceInfo], theme: Theme, json: bool) {
             .raw(theme.dim("No compatible ATK / VXE devices detected."))
             .raw(theme.dim("Please connect a 2.4 GHz wireless receiver or USB-C cable."))
             .blank()
-            .footer("vxectl v0.1.0");
+            .footer(concat!("vxectl v", env!("CARGO_PKG_VERSION")));
         print!("{}", card.render());
         return;
     }
@@ -383,7 +391,11 @@ pub fn show_device_list(devices: &[CliDeviceInfo], theme: Theme, json: bool) {
         }
     }
 
-    card = card.blank().footer("vxectl v0.1.0  •  Target with: -d <alias>");
+    card = card.blank().footer(concat!(
+        "vxectl v",
+        env!("CARGO_PKG_VERSION"),
+        "  •  Target with: -d <alias>"
+    ));
     print!("{}", card.render());
 }
 

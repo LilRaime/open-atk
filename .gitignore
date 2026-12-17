@@ -4,4 +4,8 @@ Cargo.lock
 .idea/
 .vscode/
 *.log
-
+*.md
+!README.md
+!docs/architecture.md
+!docs/device-notes.md
+!docs/protocol.md
