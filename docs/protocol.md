@@ -115,7 +115,7 @@ Registers marked with `[val, 0x55 - val]` use self-verifying paired checksums wh
 Each stage record occupies 4 bytes:
 `[xb, yb, mode, checksum]`
 
-- **Axis Decoding Algorithm:**
+- **Axis Decoding Algorithm (`Step50` / PAW3395 & standard PAW3950):**
   ```rust
   fn decode_dpi_axis(byte: u8, nibble: u8) -> u32 {
       let count = (byte as u32) | (((nibble as u32 >> 2) & 0x03) << 8);
@@ -124,6 +124,10 @@ Each stage record occupies 4 bytes:
       (count + 1) * step
   }
   ```
+- **Axis Decoding Algorithm (`Ultra` / PAW3950Ultra, 10–42,000 DPI):**
+  - `nibble & 2 == 0`: 10-DPI steps from `10` to `10,000` (`(code + 1) * 10`).
+  - `nibble & 2 != 0`: 50-DPI steps from `10,050` to `30,000` (`10050 + code * 50`).
+  - `nibble & 1 != 0`: doubled range above `30,000` up to `42,000` DPI.
 - `mode`: High nibble contains `Y_nibble`, low nibble contains `X_nibble`.
 - `checksum`: `0x55.wrapping_sub(xb).wrapping_sub(yb).wrapping_sub(mode)`.
 
@@ -175,6 +179,24 @@ Each stage record occupies 4 bytes:
 ### 6. Sensor Mode & RF Transmission (`0x00B5`)
 - **Length:** 6 bytes
 - Offset `4..5`: **Ultra Long Range Mode** `[val, 0x55 - val]` (`1` = Enabled / Enhanced RF transmission power, `0` = Disabled / Standard).
+
+---
+
+### 7. Sensor Angle Rotation (`0x00BD`)
+- **Length:** 4 bytes (2 self-verifying pairs of `[val, 0x55 - val]`):
+  - Offset `0..1`: **Rotation Angle** (signed `i8` cast to `u8`, valid range `-30..=+30` degrees).
+  - Offset `2..3`: **Enabled Flag** (`1` = Enabled, `0` = Disabled).
+- Firmware variants that leave `0x00BD` unprogrammed fail checksum validation and automatically hide the UI control.
+
+---
+
+### 8. Extended Button Action Slots (`0x0100 + 0x20 * n`)
+- Button table records (`0x0060 + n * 4`) with `key_class = 0x05`, `val1 = 0x00`, `val2 = 0x00` reference the button's extended slot at `0x0100 + 0x20 * n`.
+- **Slot Format:** `<event_count> [<type> <code_lo> <code_hi>]* <checksum>` (sum of all bytes modulo 256 equals `0x55`):
+  - `0x80` / `0x40`: HID keyboard modifier down / up (bitmask: `0x01` LCtrl, `0x02` LShift, `0x04` LAlt, `0x08` LWin, `0x10..0x80` right modifiers).
+  - `0x81` / `0x41`: HID keyboard key down / up (USB HID Usage Page `0x07`).
+  - `0x82` / `0x42`: Consumer Control media key down / up (16-bit little-endian usage ID, e.g., `0x00E9` Volume Up, `0x00B5` Next Track).
+- Example (`Ctrl+C`, 14 bytes): `04  80 01 00  81 06 00  40 01 00  41 06 00  <ck>`.
 
 ---
 

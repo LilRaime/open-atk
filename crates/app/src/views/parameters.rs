@@ -7,10 +7,16 @@
 use crate::icons::{draw_param_icon, ParamIcon};
 use crate::state::AtkControlApp;
 use crate::theme::{
-    font_semibold, COLOR_BORDER, COLOR_CARD_BG, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+    font_semibold, COLOR_ACCENT, COLOR_BORDER, COLOR_CARD_BG, COLOR_ROW_BG, COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY,
 };
-use crate::ui_kit::{hairline_divider, option_pill, page_header, section_label, toggle};
-use eframe::egui::{self, Align, Color32, Layout, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use crate::ui_kit::{
+    hairline_divider, option_pill, page_header, section_label, square_button, toggle, Glyph,
+};
+use eframe::egui::{
+    self, Align, Color32, CursorIcon, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui,
+    Vec2,
+};
 
 pub fn render_parameter_view(ui: &mut Ui, app: &mut AtkControlApp) {
     page_header(
@@ -82,19 +88,16 @@ fn param_toggle_row(
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
 
-        ui.allocate_ui_with_layout(
-            Vec2::new(text_w, 0.0),
-            Layout::top_down(Align::LEFT),
-            |ui| {
-                ui.set_max_width(text_w);
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(RichText::new(title).font(font_semibold(13.5)).color(COLOR_TEXT_PRIMARY));
-                ui.add(
-                    egui::Label::new(RichText::new(subtitle).size(12.0).color(COLOR_TEXT_MUTED))
-                        .wrap(),
-                );
-            },
-        );
+        ui.vertical(|ui| {
+            ui.set_min_width(text_w);
+            ui.set_max_width(text_w);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(RichText::new(title).font(font_semibold(13.5)).color(COLOR_TEXT_PRIMARY));
+            ui.add(
+                egui::Label::new(RichText::new(subtitle).size(12.0).color(COLOR_TEXT_MUTED))
+                    .wrap(),
+            );
+        });
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if toggle(ui, id_salt, val) {
@@ -130,7 +133,7 @@ fn render_sensor_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui:
             draw_param_icon(ui, ParamIcon::MotionSync);
             ui.label(RichText::new("Sensor").font(font_semibold(15.5)).color(COLOR_TEXT_PRIMARY));
         });
-        ui.add_space(16.0);
+        ui.add_space(14.0);
 
         /* Movement synchronization */
         let mut ms = app.mouse.motion_sync;
@@ -160,12 +163,104 @@ fn render_sensor_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui:
             )
             .wrap(),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
-        const LOD_OPTIONS: &[(u8, &str)] = &[(1, "1 mm"), (2, "2 mm")];
-        pill_grid(ui, LOD_OPTIONS, app.mouse.lod_code, |val| {
+        let show_lod_07 = app.mouse.supports_lod_07mm
+            || app.preview.lod_07mm
+            || app.mouse.lod_code == 3;
+        const LOD_OPTIONS_STD: &[(u8, &str)] = &[(1, "1 mm"), (2, "2 mm")];
+        const LOD_OPTIONS_ULTRA: &[(u8, &str)] = &[(3, "0.7 mm"), (1, "1 mm"), (2, "2 mm")];
+        let lod_options = if show_lod_07 {
+            LOD_OPTIONS_ULTRA
+        } else {
+            LOD_OPTIONS_STD
+        };
+        pill_grid(ui, lod_options, app.mouse.lod_code, |val| {
             app.apply_lod(val);
         });
+        if app.preview.lod_07mm && !app.mouse.supports_lod_07mm {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Preview mode: 0.7 mm requires a PAW3950 sensor.")
+                    .size(11.5)
+                    .color(COLOR_TEXT_MUTED),
+            );
+        }
+
+        if app.mouse.supports_angle || app.preview.sensor_angle {
+            ui.add_space(14.0);
+            hairline_divider(ui, inner_w);
+            ui.add_space(14.0);
+
+            let mut angle_on = app.mouse.angle_enabled;
+            let angle_sub = if !app.mouse.supports_angle {
+                "Preview mode: rotates sensor tracking axis (-30° to +30°)."
+            } else {
+                "Compensates for a tilted grip by rotating the tracking axis (-30° to +30°)."
+            };
+            if param_toggle_row(
+                ui,
+                "param_sensor_angle_toggle",
+                &mut angle_on,
+                "Sensor angle rotation",
+                angle_sub,
+                inner_w,
+            ) {
+                app.apply_sensor_angle(app.mouse.angle_degrees, angle_on);
+            }
+
+            ui.add_space(10.0);
+            let mut deg = app.mouse.angle_degrees;
+            let mut deg_changed = false;
+            let mut deg_finished = false;
+
+            ui.horizontal(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                if square_button(ui, Glyph::Minus, 28.0).clicked() && deg > -30 {
+                    deg -= 1;
+                    deg_changed = true;
+                    deg_finished = true;
+                }
+
+                let badge_w = 48.0_f32;
+                let slider_w = (inner_w - 28.0 * 2.0 - badge_w - 8.0 * 3.0).max(80.0);
+                let (sc, sf) = signed_angle_slider(ui, slider_w, &mut deg, -30, 30);
+                deg_changed |= sc;
+                deg_finished |= sf;
+
+                if square_button(ui, Glyph::Plus, 28.0).clicked() && deg < 30 {
+                    deg += 1;
+                    deg_changed = true;
+                    deg_finished = true;
+                }
+
+                let (badge_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(badge_w, 28.0), Sense::hover());
+                ui.painter().rect(
+                    badge_rect,
+                    Rounding::same(8.0),
+                    COLOR_ROW_BG,
+                    Stroke::new(1.0_f32, COLOR_BORDER),
+                );
+                ui.painter().text(
+                    badge_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{:+}°", deg),
+                    font_semibold(12.0),
+                    COLOR_TEXT_PRIMARY,
+                );
+            });
+
+            if deg_changed {
+                app.mouse.angle_degrees = deg;
+            }
+            if deg_finished {
+                app.apply_sensor_angle(deg, app.mouse.angle_enabled);
+            }
+        }
 
         ui.add_space(14.0);
         hairline_divider(ui, inner_w);
@@ -276,7 +371,7 @@ fn render_power_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui::
             app.apply_sleep_time(idx);
         });
 
-        ui.add_space(16.0);
+        ui.add_space(14.0);
         hairline_divider(ui, inner_w);
         ui.add_space(14.0);
 
@@ -372,6 +467,71 @@ fn render_lighting_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egu
     })
 }
 
+/* Signed horizontal angle slider with center zero tick. Returns (changed, finished) */
+fn signed_angle_slider(
+    ui: &mut Ui,
+    width: f32,
+    value: &mut i8,
+    min: i8,
+    max: i8,
+) -> (bool, bool) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click_and_drag());
+    let pad = 8.0_f32;
+    let x0 = rect.left() + pad;
+    let x1 = (rect.right() - pad).max(x0 + 1.0);
+    let cy = rect.center().y;
+    let span = (max as i32 - min as i32).max(1) as f32;
+
+    let mut changed = false;
+    if resp.dragged() || resp.is_pointer_button_down_on() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+            let new_val = (min as f32 + t * span).round() as i8;
+            let new_val = new_val.clamp(min, max);
+            if new_val != *value {
+                *value = new_val;
+                changed = true;
+            }
+        }
+    }
+    let finished = resp.drag_stopped() || resp.clicked();
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let zero_t = (0 - min as i32) as f32 / span;
+    let zero_x = x0 + (x1 - x0) * zero_t;
+    let val_t = ((*value).clamp(min, max) as i32 - min as i32) as f32 / span;
+    let knob_x = x0 + (x1 - x0) * val_t;
+    let painter = ui.painter();
+
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(x0, cy - 2.0), Pos2::new(x1, cy + 2.0)),
+        Rounding::same(2.0),
+        COLOR_BORDER,
+    );
+    let fill_l = zero_x.min(knob_x);
+    let fill_r = zero_x.max(knob_x);
+    if fill_r - fill_l > 0.5 {
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(fill_l, cy - 2.0), Pos2::new(fill_r, cy + 2.0)),
+            Rounding::same(2.0),
+            COLOR_ACCENT,
+        );
+    }
+    /* Center zero-degree reference tick */
+    painter.line_segment(
+        [Pos2::new(zero_x, cy - 6.0), Pos2::new(zero_x, cy + 6.0)],
+        Stroke::new(1.0_f32, COLOR_TEXT_MUTED),
+    );
+
+    let center = Pos2::new(knob_x, cy);
+    painter.circle_filled(center, 7.0, COLOR_ACCENT);
+    painter.circle_stroke(center, 7.5, Stroke::new(1.0_f32, Color32::from_black_alpha(120)));
+
+    (changed, finished)
+}
+
 /* Monochrome slate surface card with explicit outer width */
 fn card_container<R>(
     ui: &mut Ui,
@@ -406,8 +566,10 @@ mod tests {
     fn test_parameters_view_layout_at_1920() {
         let ctx = eframe::egui::Context::default();
         crate::theme::setup_custom_theme(&ctx);
-        let mut raw_input = eframe::egui::RawInput::default();
-        raw_input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)));
+        let raw_input = eframe::egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
+            ..Default::default()
+        };
 
         let mut app = AtkControlApp::new();
 
@@ -477,6 +639,23 @@ mod tests {
             let mut app = AtkControlApp::new();
             let overflow = content_overflow(w, 780.0, |ui| render_parameter_view(ui, &mut app));
             assert!(overflow <= 1.0, "Parameter view overflows by {overflow}pt at {w}pt wide");
+        }
+    }
+
+    #[test]
+    fn test_parameters_view_fits_with_angle_and_07mm_lod() {
+        for &w in &WIDTHS {
+            let mut app = AtkControlApp::new();
+            app.preview.sensor_angle = true;
+            app.preview.lod_07mm = true;
+            app.mouse.angle_enabled = true;
+            app.mouse.angle_degrees = -12;
+            app.mouse.lod_code = 3;
+            let overflow = content_overflow(w, 780.0, |ui| render_parameter_view(ui, &mut app));
+            assert!(
+                overflow <= 1.0,
+                "Parameter view (angle + 0.7mm LOD) overflows by {overflow}pt at {w}pt wide"
+            );
         }
     }
 }

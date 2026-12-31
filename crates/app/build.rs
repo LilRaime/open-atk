@@ -14,7 +14,7 @@ fn main() {
         }
         let res_path = format!("{}/app.o", out_dir);
         if std::process::Command::new("windres")
-            .args(&["-i", &rc_path, "-o", &res_path])
+            .args(["-i", &rc_path, "-o", &res_path])
             .status()
             .map(|s| s.success())
             .unwrap_or(false)

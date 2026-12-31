@@ -147,6 +147,8 @@ pub fn compute_completion_candidates(raw_words: &[String]) -> Vec<(String, Strin
             ("f1pm", "VGN Dragonfly F1 Pro Max"),
             ("f1p", "VGN Dragonfly F1 Pro"),
             ("f1m", "VGN Dragonfly F1 MOBA"),
+            ("f1u", "ATK Blazing Sky F1 Ultimate"),
+            ("a9u", "ATK Dragonfly A9 Ultimate"),
             ("madr", "ATK Mad R"),
             ("madrm", "ATK Mad R Major"),
             ("madrp", "ATK Mad R+"),
@@ -257,8 +259,53 @@ pub fn compute_completion_candidates(raw_words: &[String]) -> Vec<(String, Strin
             }
         }
         "set-lod" => vec![
+            ("0.7".into(), "0.7 mm (Ultra-low, PAW3950)".into()),
             ("1".into(), "1.0 mm (Low lift-off distance)".into()),
             ("2".into(), "2.0 mm (High lift-off distance)".into()),
+        ],
+        "set-profile" => vec![
+            ("1".into(), "Onboard Profile 1".into()),
+            ("2".into(), "Onboard Profile 2".into()),
+            ("3".into(), "Onboard Profile 3".into()),
+            ("4".into(), "Onboard Profile 4".into()),
+        ],
+        "set-button" => {
+            if positional_count == 0 {
+                vec![
+                    ("right".into(), "Right Click (button 1)".into()),
+                    ("middle".into(), "Middle Key (button 2)".into()),
+                    ("back".into(), "Back side button (button 3)".into()),
+                    ("forward".into(), "Forward / Advance side button (button 4)".into()),
+                    ("dpi".into(), "Bottom DPI button (button 5)".into()),
+                ]
+            } else {
+                vec![
+                    ("DPI Cycle".into(), "Cycle DPI stages".into()),
+                    ("Key: Ctrl+C".into(), "Copy shortcut".into()),
+                    ("Key: Ctrl+V".into(), "Paste shortcut".into()),
+                    ("Key: Space".into(), "Space key".into()),
+                    ("Key: F13".into(), "Extended F13 key".into()),
+                    ("Vol +".into(), "Volume up".into()),
+                    ("Vol -".into(), "Volume down".into()),
+                    ("Mute".into(), "Mute audio".into()),
+                    ("Play/Pause".into(), "Toggle media playback".into()),
+                    ("Next Track".into(), "Skip to next track".into()),
+                    ("Prev Track".into(), "Previous track".into()),
+                    ("Disabled".into(), "Disable button".into()),
+                    ("default".into(), "Restore default action".into()),
+                ]
+            }
+        }
+        "set-angle" => vec![
+            ("off".into(), "Disable sensor angle rotation".into()),
+            ("on".into(), "Enable sensor angle rotation".into()),
+            ("-15".into(), "Rotate tracking axis -15°".into()),
+            ("-10".into(), "Rotate tracking axis -10°".into()),
+            ("-5".into(), "Rotate tracking axis -5°".into()),
+            ("0".into(), "Reset tracking axis to 0°".into()),
+            ("5".into(), "Rotate tracking axis +5°".into()),
+            ("10".into(), "Rotate tracking axis +10°".into()),
+            ("15".into(), "Rotate tracking axis +15°".into()),
         ],
         "set-debounce" => vec![
             ("0".into(), "0 ms (Instant response)".into()),
@@ -290,6 +337,7 @@ pub fn compute_completion_candidates(raw_words: &[String]) -> Vec<(String, Strin
             ("breathing".into(), "Breathing pulse (active stage RGB color)".into()),
         ],
         "battery" => vec![("--json".into(), "Format battery telemetry as JSON".into())],
+        "probe" => vec![("--json".into(), "Output raw HID & protocol probe report as JSON".into())],
         "completions" => vec![
             ("powershell".into(), "PowerShell completion script".into()),
             ("bash".into(), "Bash completion script".into()),
@@ -366,10 +414,8 @@ pub fn handle_install_completions() {
             let cargo_bin = std::path::Path::new(&userprofile).join(".cargo").join("bin");
             if cargo_bin.is_dir() {
                 let target_exe = cargo_bin.join("vxectl.exe");
-                if current_exe != target_exe {
-                    if std::fs::copy(&current_exe, &target_exe).is_ok() {
-                        println!("[+] Updated binary in PATH: {}", target_exe.display());
-                    }
+                if current_exe != target_exe && std::fs::copy(&current_exe, &target_exe).is_ok() {
+                    println!("[+] Updated binary in PATH: {}", target_exe.display());
                 }
             }
         }
@@ -421,7 +467,7 @@ pub fn handle_install_completions() {
                 existing.find("# <<< vxectl autocompletions <<<"),
             ) {
                 let after = end + "# <<< vxectl autocompletions <<<".len();
-                format!("{}{}", &existing[..start].trim_end(), &existing[after..])
+                format!("{}{}", existing[..start].trim_end(), &existing[after..])
             } else {
                 existing
             };
@@ -571,5 +617,23 @@ mod tests {
         let dpi_val = compute_completion_candidates(&["set-dpi".to_string(), "1".to_string(), "8".to_string()]);
         assert_eq!(dpi_val.len(), 1);
         assert_eq!(dpi_val[0].0, "800");
+
+        let lod = compute_completion_candidates(&["set-lod".to_string(), "".to_string()]);
+        assert!(lod.iter().any(|(v, _)| v == "0.7"));
+
+        let prof = compute_completion_candidates(&["set-profile".to_string(), "".to_string()]);
+        assert!(prof.iter().any(|(v, _)| v == "1") && prof.iter().any(|(v, _)| v == "4"));
+
+        let angle = compute_completion_candidates(&["set-angle".to_string(), "".to_string()]);
+        assert!(angle.iter().any(|(v, _)| v == "off") && angle.iter().any(|(v, _)| v == "-15"));
+
+        let btn = compute_completion_candidates(&["set-button".to_string(), "".to_string()]);
+        assert!(btn.iter().any(|(v, _)| v == "back") && btn.iter().any(|(v, _)| v == "dpi"));
+        let btn_act = compute_completion_candidates(&["set-button".to_string(), "back".to_string(), "Key:".to_string()]);
+        assert!(btn_act.iter().any(|(v, _)| v == "Key: Ctrl+C"));
+
+        assert!(top.iter().any(|(v, _)| v == "probe"));
+        let probe_flags = compute_completion_candidates(&["probe".to_string(), "".to_string()]);
+        assert!(probe_flags.iter().any(|(v, _)| v == "--json"));
     }
 }

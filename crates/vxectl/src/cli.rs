@@ -35,6 +35,18 @@ pub enum Commands {
         json: bool,
     },
 
+    /* Read-only USB HID descriptor and protocol probe for diagnostics & issue reports */
+    #[command(
+        name = "probe",
+        aliases = ["diag", "inspect"],
+        about = "Read-only USB HID & protocol diagnostic probe for hardware reports"
+    )]
+    Probe {
+        /* Output raw diagnostic report as JSON */
+        #[arg(long)]
+        json: bool,
+    },
+
     /* Show current mouse status, battery, polling rate, and DPI stages (default) */
     #[command(about = "Show mouse status, battery, polling rate, and DPI stages")]
     Status {
@@ -107,16 +119,16 @@ pub enum Commands {
         rate: Option<u16>,
     },
 
-    /* Set Lift-off Distance (LOD: 1 = 1.0 mm, 2 = 2.0 mm) */
+    /* Set Lift-off Distance (LOD: 0.7, 1 / 1.0 mm, 2 / 2.0 mm) */
     #[command(
         name = "set-lod",
         alias = "lod",
-        about = "Set Lift-off Distance (1 = 1.0mm, 2 = 2.0mm)"
+        about = "Set Lift-off Distance (0.7, 1 = 1.0mm, 2 = 2.0mm)"
     )]
     SetLod {
-        /* LOD level: 1 (1.0 mm Low) or 2 (2.0 mm High) */
+        /* LOD level: 0.7 (Ultra-low, PAW3950), 1 (1.0 mm Low), or 2 (2.0 mm High) */
         #[arg(value_name = "MM")]
-        lod: Option<u8>,
+        lod: Option<String>,
     },
 
     /* Set switch debounce stabilization delay (0 to 20 ms) */
@@ -201,6 +213,54 @@ pub enum Commands {
         /* Mode ('off', 'steady', 'breathing') */
         #[arg(value_name = "MODE")]
         mode: Option<String>,
+    },
+
+    /* Set active onboard profile slot (1..4) */
+    #[command(
+        name = "set-profile",
+        alias = "profile",
+        about = "Switch active onboard memory profile (1..4)"
+    )]
+    SetProfile {
+        /* Profile slot number (1 to 4) */
+        #[arg(value_name = "SLOT")]
+        profile: Option<u8>,
+    },
+
+    /* Flush active onboard profile changes to non-volatile flash memory */
+    #[command(
+        name = "commit",
+        alias = "save",
+        about = "Flush active onboard profile to flash memory"
+    )]
+    Commit,
+
+    /* Set sensor angle rotation (-30 to +30 degrees, or on/off) */
+    #[command(
+        name = "set-angle",
+        alias = "angle",
+        about = "Set sensor angle rotation (-30..+30 deg, or on/off)"
+    )]
+    SetAngle {
+        /* Angle in degrees (-30..+30) or state ('on', 'off') */
+        #[arg(value_name = "DEG", allow_hyphen_values = true)]
+        value: Option<String>,
+    },
+
+    /* Remap a mouse button to a standard action, media key, or hardware keyboard shortcut */
+    #[command(
+        name = "set-button",
+        alias = "button",
+        about = "Remap a mouse button (e.g. set-button back 'Key: Ctrl+C')"
+    )]
+    SetButton {
+        /* Target button ('right', 'middle', 'back', 'forward', 'dpi', or index 1..5) */
+        #[arg(value_name = "BUTTON")]
+        button: String,
+
+        /* Action label (e.g. 'DPI Cycle', 'Key: Ctrl+C', 'Vol +', 'Disabled', 'default') */
+        #[arg(value_name = "ACTION")]
+        action: String,
     },
 
     /* Export full mouse hardware profile to JSON (to file or stdout) */

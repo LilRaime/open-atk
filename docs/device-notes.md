@@ -10,17 +10,34 @@ OpenATK dynamically detects and supports gaming mice across the ATK, VXE, and VG
 
 ### Supported Model Families
 
-| Family | Models | Optical Sensor | Max Polling | Wireless PID | Wired PID | CLI Aliases |
-|---|---|---|---|---|---|---|
-| **VXE R1 Series** | VXE R1 SE | PAW3395SE | 1000 Hz | `0xF580` | `0xF581` | `r1se`, `se` |
-| | VXE R1 SE+ | PAW3395SE | 1000 Hz | `0xF58E` | `0xF58F` | `r1se+`, `r1sep` |
-| | VXE R1 | PAW3395 | 1000 Hz | `0xF584` | `0xF585` | `r1` |
-| | VXE R1 Pro | PAW3395 | 4000 Hz | `0xF588` | `0xF589` | `r1p`, `pro` |
-| | VXE R1 Pro Max | PAW3395 | 4000 Hz | `0xF58A`, `0x1085` | `0xF58C` | `r1pm`, `promax` |
-| **VGN Dragonfly F1** | F1 / Pro / Pro Max / MOBA | PAW3395 | 4000 Hz | Various (`0x3554`) | Various | `f1`, `f1p`, `f1pm`, `f1m`, `dragonfly` |
-| **ATK Blazing Sky F1** | F1 / F1 Pro / F1 Ultimate | PAW3950 / Ultra | 8000 Hz | Various (`0x3554`) | Various | `f1`, `f1u`, `f1pro` |
-| **ATK Blazing Sky X1** | X1 / X1 Pro / X1 Ultra | PAW3950 / Ultra | 8000 Hz | Various (`0x3554`) | Various | `x1`, `x1p`, `x1pm`, `x1u` |
-| **ATK Mad R Series** | Mad R / Mad R Major / Mad R+ | PAW3395 / PAW3950 | 8000 Hz | Various (`0x3554`) | Various | `madr`, `madrmajor`, `madr+` |
+| Family | Models | Optical Sensor | Max Polling | Wireless PID | Wired PID | Status | CLI Aliases |
+|---|---|---|---|---|---|---|---|
+| **VXE R1 Series** | VXE R1 SE | PAW3395SE | 1000 Hz | `0xF580` | `0xF581` | Compatible (Compx V1) | `r1se`, `se` |
+| | VXE R1 SE+ | PAW3395SE | 1000 Hz | `0xF58E` / `0xF58A` | `0xF58F` | **Verified** | `r1se+`, `r1sep` |
+| | VXE R1 | PAW3395 | 1000 Hz | `0xF584` | `0xF585` | Compatible (Compx V1) | `r1` |
+| | VXE R1 Pro | PAW3395 | 4000 Hz | `0xF588` | `0xF589` | Compatible (Compx V1) | `r1p`, `pro` |
+| | VXE R1 Pro Max | PAW3395 | 4000 Hz | `0xF58A`, `0x1085` | `0xF58C` | **Verified** | `r1pm`, `promax` |
+| **VGN Dragonfly F1** | F1 / Pro / Pro Max / MOBA | PAW3395 | 4000 Hz | Various (`0x3554`) | Various | Compatible (Compx V1) | `f1`, `f1p`, `f1pm`, `f1m`, `dragonfly` |
+| **ATK Blazing Sky F1** | F1 / F1 Pro / F1 Ultimate / Extreme | PAW3950 / Ultra | 8000 Hz | `0x1031` (8K) | `0x102E` | Experimental (Compx V1) | `f1`, `f1p`, `f1u`, `f1e` |
+| **ATK Blazing Sky X1** | X1 / X1 Pro / X1 Ultra / Ultimate | PAW3950 / Ultra | 8000 Hz | `0x101A` (1K), `0x101B` (8K) | Various | Experimental (Compx V1) | `x1`, `x1p`, `x1pm`, `x1u` |
+| **ATK Dragonfly A9** | A9 Ultimate / Ultra / Plus | PAW3950Ultra | 8000 Hz | `0x11D9` (8K) | `0x11B6` | Experimental (V1/V2 caveat*) | `a9`, `a9u`, `a9plus` |
+| **ATK Mad R Series** | Mad R / Mad R Major / Mad R+ | PAW3395 / PAW3950 | 8000 Hz | `0x1040` (8K) | Various | Compatible (Compx V1) | `madr`, `madrmajor`, `madr+` |
+
+> **Compx V1 (`0xFF02`, 17-byte) vs Protocol V2 (`0xFF05`, 64-byte):**
+> OpenATK currently implements **only Compx V1** (`Usage Page 0xFF02`, `Usage 0x0002`, 17-byte Report ID `0x08`), which covers Nordic `nRF52840` mice (VXE R1 series, VGN F1, ATK Mad R, and 1st-gen ATK Blazing Sky F1 / X1).
+> Newer `nRF54L15` / Hub V3 revisions (including some **ATK Dragonfly A9 Ultimate** batches and F1/X1 V2 models) may expose **Protocol V2 (`0xFF05`, 64-byte reports)** instead of — or alongside — `0xFF02`. Until a live HID dump confirms register layout and `CID/MID`, `F1`, `X1`, and `A9 Ultimate` remain marked **Experimental**. Note also that `DpiFamily::Ultra` is intentionally NOT forced by model name alone — it activates only for known Ultra `MID` values (`125`, `126`, `127`, `133`) or explicit `"PAW3950ULTRA"` / `"3950 ULTRA"` strings.
+
+### Hardware Diagnostics (`vxectl probe`)
+
+To safely inspect an unverified mouse or dongle without writing a single byte to EEPROM, run:
+
+```bash
+vxectl probe
+# Machine-readable report for GitHub Issues:
+vxectl probe --json
+```
+
+`vxectl probe` enumerates **all** `0x3554` / `0x373B` HID collections (including unsupported `0xFF05` Protocol V2 candidates) and, when a `0xFF02:0x0002` channel is present, performs strictly read-only queries (`CID/MID`, firmware, receiver status, battery, onboard profile, `0x0000`, `0x000C` decoded as both `Step50` and `Ultra`, `0x000A`, `0x00BD`, `0x00A9`, and `0x00B5`).
 
 ---
 
@@ -79,6 +96,8 @@ All configuration settings are stored in onboard non-volatile EEPROM. Writes sur
 | `0x00A9` (6) | 2 bytes | **Straight Line Correction** | `[val, 0x55 - val]` at offset 6 (Angle Snapping: `1` = Enabled, `0` = Disabled) |
 | `0x00A9` (8) | 2 bytes | **Ripple Correction** | `[val, 0x55 - val]` at offset 8 (Sensor anti-jitter: `1` = Enabled, `0` = Disabled) |
 | `0x00B5` (4) | 2 bytes | **Ultra Long Range Mode** | `[val, 0x55 - val]` at offset 4 (RF transmission power boost: `1` = Enabled, `0` = Disabled) |
+| `0x00BD` | 4 bytes | **Sensor Angle Rotation** | `[deg_i8, 0x55 - deg, en, 0x55 - en]` (`deg` in `-30..=+30`, `en` in `0..=1`; hidden if unprogrammed) |
+| `0x0100 + 0x20*n` | up to 32 bytes | **Extended Button Slot** | Compx17 event list for hardware keyboard shortcuts & media keys (referenced by `key_class = 0x05`) |
 
 ---
 

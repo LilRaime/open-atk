@@ -11,25 +11,29 @@ fi
 
 echo "=== Installing OpenATK & vxectl for Linux ==="
 
-# 1. Install binaries if built
+# 1. Install binaries (from extracted release archive or target/release)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-TARGET_RELEASE="$ROOT_DIR/target/release"
+if [[ -f "$ROOT_DIR/open-atk" || -f "$ROOT_DIR/vxectl" ]]; then
+    BIN_SRC_DIR="$ROOT_DIR"
+else
+    BIN_SRC_DIR="$ROOT_DIR/target/release"
+fi
 INSTALL_BIN_DIR="/usr/local/bin"
 
-if [[ -f "$TARGET_RELEASE/open-atk" ]]; then
+if [[ -f "$BIN_SRC_DIR/open-atk" ]]; then
     echo "[*] Installing open-atk to $INSTALL_BIN_DIR..."
-    install -m 755 "$TARGET_RELEASE/open-atk" "$INSTALL_BIN_DIR/open-atk"
+    install -m 755 "$BIN_SRC_DIR/open-atk" "$INSTALL_BIN_DIR/open-atk"
 else
-    echo "[i] open-atk binary not found in target/release. Run 'cargo build --release' first if you wish to install the binary."
+    echo "[i] open-atk binary not found in $BIN_SRC_DIR. Run 'cargo build --release --workspace' first if you wish to install the binary."
 fi
 
-if [[ -f "$TARGET_RELEASE/vxectl" ]]; then
+if [[ -f "$BIN_SRC_DIR/vxectl" ]]; then
     echo "[*] Installing vxectl to $INSTALL_BIN_DIR..."
-    install -m 755 "$TARGET_RELEASE/vxectl" "$INSTALL_BIN_DIR/vxectl"
+    install -m 755 "$BIN_SRC_DIR/vxectl" "$INSTALL_BIN_DIR/vxectl"
 else
-    echo "[i] vxectl binary not found in target/release. Run 'cargo build --release' first if you wish to install the binary."
+    echo "[i] vxectl binary not found in $BIN_SRC_DIR. Run 'cargo build --release --workspace' first if you wish to install the binary."
 fi
 
 # 2. Install udev rules
@@ -42,7 +46,11 @@ udevadm control --reload-rules || true
 udevadm trigger || true
 
 # 3. Install desktop application launcher & icon
-ICON_SRC="$ROOT_DIR/crates/app/assets/app_icon.png"
+if [[ -f "$SCRIPT_DIR/app_icon.png" ]]; then
+    ICON_SRC="$SCRIPT_DIR/app_icon.png"
+else
+    ICON_SRC="$ROOT_DIR/crates/app/assets/app_icon.png"
+fi
 ICON_DEST="/usr/share/icons/hicolor/256x256/apps/open-atk.png"
 DESKTOP_SRC="$SCRIPT_DIR/open-atk.desktop"
 DESKTOP_DEST="/usr/share/applications/open-atk.desktop"

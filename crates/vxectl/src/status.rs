@@ -2,11 +2,11 @@
  * Hardware status, telemetry rendering, and battery monitoring.
  */
 
-use atk_device::{AtkDevice, ConnectionMode};
+use atk_device::{AtkDevice, ConnectionMode, DeviceScanner};
 use atk_hid::HidManager;
 use atk_protocol::{
     constants::{ADDR_DPI_BASE, ADDR_SYSTEM},
-    decode_dpi_axis,
+    decode_dpi_axis_for, DpiFamily, PollingRate,
 };
 use crate::device::CliDeviceInfo;
 use crate::theme::{Card, Theme};
@@ -46,6 +46,10 @@ pub struct TuningStatusJson {
     pub dpi_light_effect: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sleep_timeout_sec: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensor_angle_deg: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensor_angle_enabled: Option<bool>,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -70,6 +74,8 @@ pub struct DeviceStatusJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_stage: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub onboard_profile: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_count: Option<u8>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dpi_stages: Vec<StageStatusJson>,
@@ -77,27 +83,12 @@ pub struct DeviceStatusJson {
     pub tuning: Option<TuningStatusJson>,
 }
 
-fn format_usb_vid_pid(vid: u16, pid: u16) -> String {
-    match pid {
-        0xF58A => format!("0x{vid:04X} / 0x{pid:04X} (Compx Nordic 1K)"),
-        0xF58C => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 Pro Max Wired)"),
-        0xF58E => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1SE+ Wireless)"),
-        0xF58F => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1SE+ Wired)"),
-        0xF588 => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 Pro Wireless)"),
-        0xF589 => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 Pro Wired)"),
-        0xF580 => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 SE Wireless)"),
-        0xF581 => format!("0x{vid:04X} / 0x{pid:04X} (VXE R1 SE Wired)"),
-        0x1085 => format!("0x{vid:04X} / 0x{pid:04X} (VXE Wireless Dongle)"),
-        _ => format!("0x{vid:04X} / 0x{pid:04X}"),
-    }
-}
-
 fn format_sleep_timeout(sec: u16) -> String {
     if sec == 0 {
         "Disabled".to_string()
     } else if sec < 60 {
         format!("{sec} sec")
-    } else if sec % 60 == 0 {
+    } else if sec.is_multiple_of(60) {
         format!("{} min", sec / 60)
     } else {
         format!("{}m {}s", sec / 60, sec % 60)
@@ -116,21 +107,14 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
     }
 
     let fw_str = fw.map(|f| format!("v{f}")).unwrap_or_else(|| "Unknown".to_string());
-    let mut model_name = match identity.as_ref().map(|i| i.model_name.trim()) {
+    let model_name = match identity.as_ref().map(|i| i.model_name.trim()) {
         Some(name) if !name.is_empty() && name != "ATK Gaming Mouse" && !name.starts_with("Unknown") => {
             name.to_string()
         }
         _ => target.model_name.clone(),
     };
 
-    let name_upper = model_name.to_uppercase();
-    let is_generic_or_wrong = name_upper.contains("GAMING MOUSE")
-        || name_upper.contains("PRO MAX")
-        || name_upper.contains("DONGLE")
-        || name_upper.contains("RECEIVER");
-    if (fw_str.starts_with("v3.") || fw_str.starts_with("3.")) && is_generic_or_wrong {
-        model_name = "VXE R1SE+".to_string();
-    }
+    let model_name = DeviceScanner::disambiguate_model_name(&model_name, &fw_str);
 
     let is_sleeping = identity.is_none() && dev.mode() == ConnectionMode::WirelessDongle;
 
@@ -172,20 +156,15 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
     let mut stage_count_val = None;
     let mut dpi_stages = Vec::new();
     let mut tuning = None;
+    let (cid, mid) = identity.as_ref().map(|i| (i.cid, i.mid)).unwrap_or((0, 0));
+    let dpi_family = DeviceScanner::dpi_family_for_model(cid, mid, &model_name);
+    let onboard_profile = dev.get_profile().ok().map(|idx| idx + 1);
+    let angle = dev.get_sensor_angle().ok();
 
     if let Ok(system) = dev.read_register(ADDR_SYSTEM, 6) {
         if system.len() >= 6 {
             let polling_code = system[0];
-            let hz = match polling_code {
-                0x08 => 125,
-                0x04 => 250,
-                0x02 => 500,
-                0x01 => 1000,
-                0x10 => 2000,
-                0x20 => 4000,
-                0x40 => 8000,
-                _ => 1000,
-            };
+            let hz = PollingRate::from_code(polling_code).map_or(1000, PollingRate::to_hz);
             polling_rate_hz = Some(hz);
             let count = system[2];
             let active = system[4];
@@ -197,7 +176,7 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
                 let addr = ADDR_DPI_BASE + (s as u16) * 4;
                 if let Ok(data) = dev.read_register(addr, 4) {
                     if data.len() >= 4 {
-                        let (x, y) = decode_stage_dpi(&data);
+                        let (x, y) = decode_stage_dpi_for(&data, dpi_family);
                         let (r, g, b) = colors.get(s as usize).copied().unwrap_or((255, 255, 255));
                         dpi_stages.push(StageStatusJson {
                             stage: s + 1,
@@ -211,7 +190,7 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
             }
 
             let lod = match dev.get_lod().unwrap_or(1) {
-                1 => 1.0,
+                3 => 0.7,
                 2 => 2.0,
                 _ => 1.0,
             };
@@ -233,6 +212,8 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
                 ultra_long_range: ultra,
                 dpi_light_effect: light_str.to_string(),
                 sleep_timeout_sec,
+                sensor_angle_deg: angle.map(|(d, _)| d),
+                sensor_angle_enabled: angle.map(|(_, e)| e),
             });
         }
     }
@@ -255,7 +236,7 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
         firmware_version: fw_str,
         usb_vid: format!("0x{vid:04X}"),
         usb_pid: format!("0x{pid:04X}"),
-        usb_device: format_usb_vid_pid(vid, pid),
+        usb_device: DeviceScanner::format_usb_vid_pid(vid, pid),
         receiver_rf_id,
         is_sleeping,
         hardware_identity: hw_id,
@@ -263,13 +244,14 @@ pub fn get_status_json(dev: &AtkDevice, target: &CliDeviceInfo) -> DeviceStatusJ
         aliases,
         polling_rate_hz,
         active_stage,
+        onboard_profile,
         stage_count: stage_count_val,
         dpi_stages,
         tuning,
     }
 }
 
-pub fn decode_stage_dpi(record: &[u8]) -> (u32, u32) {
+pub fn decode_stage_dpi_for(record: &[u8], family: DpiFamily) -> (u32, u32) {
     if record.len() < 4 {
         return (0, 0);
     }
@@ -277,9 +259,14 @@ pub fn decode_stage_dpi(record: &[u8]) -> (u32, u32) {
     let yb = record[1];
     let mode = record[2];
 
-    let x = decode_dpi_axis(xb, mode & 0x0F);
-    let y = decode_dpi_axis(yb, (mode >> 4) & 0x0F);
+    let x = decode_dpi_axis_for(xb, mode & 0x0F, family);
+    let y = decode_dpi_axis_for(yb, (mode >> 4) & 0x0F, family);
     (x, y)
+}
+
+#[allow(dead_code)]
+pub fn decode_stage_dpi(record: &[u8]) -> (u32, u32) {
+    decode_stage_dpi_for(record, DpiFamily::Step50)
 }
 
 /* Displays complete telemetry and hardware status for a device formatted as a Unicode card */
@@ -295,7 +282,7 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
     }
 
     let fw_str = fw.map(|f| format!("v{f}")).unwrap_or_else(|| "Unknown".to_string());
-    let mut model_name = match identity.as_ref().map(|i| i.model_name.trim()) {
+    let model_name = match identity.as_ref().map(|i| i.model_name.trim()) {
         Some(name) if !name.is_empty() && name != "ATK Gaming Mouse" && !name.starts_with("Unknown") => {
             name.to_string()
         }
@@ -303,14 +290,7 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
     };
 
     /* Disambiguation: Compx MCU mice (R1 SE / R1 SE+) report firmware v3.xx on 1k dongle (0xF58A) */
-    let name_upper = model_name.to_uppercase();
-    let is_generic_or_wrong = name_upper.contains("GAMING MOUSE")
-        || name_upper.contains("PRO MAX")
-        || name_upper.contains("DONGLE")
-        || name_upper.contains("RECEIVER");
-    if (fw_str.starts_with("v3.") || fw_str.starts_with("3.")) && is_generic_or_wrong {
-        model_name = "VXE R1SE+".to_string();
-    }
+    let model_name = DeviceScanner::disambiguate_model_name(&model_name, &fw_str);
 
     /* Check if wireless mouse is currently asleep/inactive */
     let is_sleeping = identity.is_none() && dev.mode() == ConnectionMode::WirelessDongle;
@@ -331,7 +311,10 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
         card = card.key_value("Connection Mode", "2.4 GHz Wireless Receiver");
         card = card.key_value(
             "USB VID / PID",
-            format_usb_vid_pid(target.channel.info.vendor_id, target.channel.info.product_id),
+            DeviceScanner::format_usb_vid_pid(
+                target.channel.info.vendor_id,
+                target.channel.info.product_id,
+            ),
         );
         if let Some(ref rcv) = rcv_info {
             if !rcv.rf_id.is_empty() {
@@ -384,7 +367,10 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
 
     card = card.key_value(
         "USB VID / PID",
-        format_usb_vid_pid(target.channel.info.vendor_id, target.channel.info.product_id),
+        DeviceScanner::format_usb_vid_pid(
+            target.channel.info.vendor_id,
+            target.channel.info.product_id,
+        ),
     );
     if dev.mode() == ConnectionMode::WirelessDongle {
         if let Some(ref rcv) = rcv_info {
@@ -395,6 +381,13 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
     }
 
     card = card.key_value("Firmware Version", &fw_str);
+
+    if let Ok(profile_idx) = dev.get_profile() {
+        card = card.key_value("Onboard Profile", format!("Profile {} of 4", profile_idx + 1));
+    }
+
+    let (cid, mid) = identity.as_ref().map(|i| (i.cid, i.mid)).unwrap_or((0, 0));
+    let dpi_family = DeviceScanner::dpi_family_for_model(cid, mid, &model_name);
 
     /* Battery */
     if let Ok((bat, mv)) = dev.query_battery() {
@@ -418,16 +411,7 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
     if let Ok(system) = dev.read_register(ADDR_SYSTEM, 6) {
         if system.len() >= 6 {
             let polling_code = system[0];
-            let polling_hz = match polling_code {
-                0x08 => 125,
-                0x04 => 250,
-                0x02 => 500,
-                0x01 => 1000,
-                0x10 => 2000,
-                0x20 => 4000,
-                0x40 => 8000,
-                _ => 0,
-            };
+            let polling_hz = PollingRate::from_code(polling_code).map_or(0, PollingRate::to_hz);
             let stage_count = system[2];
             let active_stage = system[4];
 
@@ -446,7 +430,7 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
                 let addr = ADDR_DPI_BASE + (s as u16) * 4;
                 if let Ok(data) = dev.read_register(addr, 4) {
                     if data.len() >= 4 {
-                        let (x, y) = decode_stage_dpi(&data);
+                        let (x, y) = decode_stage_dpi_for(&data, dpi_family);
                         let label = if x == y {
                             format!("{x}")
                         } else {
@@ -466,11 +450,21 @@ pub fn show_status(dev: &AtkDevice, target: &CliDeviceInfo, total_devices: usize
 
             if let Ok(lod) = dev.get_lod() {
                 let desc = match lod {
+                    3 => "0.7 mm (Ultra-low)",
                     1 => "1.0 mm (Low / Standard)",
                     2 => "2.0 mm (High)",
                     _ => "Default",
                 };
                 card = card.key_value("Lift-off Distance", desc);
+            }
+
+            if let Ok((deg, enabled)) = dev.get_sensor_angle() {
+                let angle_str = if enabled {
+                    format!("{:+}° ({})", deg, theme.green("Enabled"))
+                } else {
+                    format!("{:+}° ({})", deg, theme.dim("Disabled"))
+                };
+                card = card.key_value("Sensor Angle", angle_str);
             }
 
             card = card.blank().section("Advanced Switch & Radio Tuning");

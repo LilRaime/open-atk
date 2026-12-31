@@ -1,0 +1,81 @@
+name: Request Mouse / Hardware Support
+description: Submit a read-only vxectl probe --json report to add or verify support for an ATK / VXE / VGN mouse or receiver.
+title: "[Device]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping expand **OpenATK** hardware support!
+        `vxectl probe --json` is **100% read-only** (zero EEPROM writes) and works even on unsupported `0xFF05` Protocol V2 devices.
+
+        Run it in your terminal with the mouse awake (or connected via USB-C):
+        ```bash
+        vxectl probe --json
+        ```
+
+  - type: input
+    id: model
+    attributes:
+      label: Mouse model & revision
+      description: Exact model name (and V1/V2 or sensor variant if known).
+      placeholder: e.g. ATK Blazing Sky F1 Ultimate, ATK Dragonfly A9 Ultimate, ATK X1 Pro Max
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection mode
+      description: How the mouse or receiver was connected when running the probe.
+      options:
+        - Wired USB-C
+        - 2.4 GHz 1K Dongle
+        - 2.4 GHz 4K Dongle
+        - 2.4 GHz 8K Dongle
+        - Both Wired & Wireless (included both in probe)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: stage1_dpi
+    attributes:
+      label: Actual Stage 1 DPI
+      description: The real DPI currently set for Stage 1 in ATK Hub or known on the mouse (helps confirm Step50 vs PAW3950Ultra encoding).
+      placeholder: e.g. 800
+    validations:
+      required: false
+
+  - type: textarea
+    id: probe_json
+    attributes:
+      label: "`vxectl probe --json` output"
+      description: Paste the complete JSON output from `vxectl probe --json`.
+      render: json
+      placeholder: |
+        {
+          "vxectl_version": "0.3.0",
+          "devices": [...]
+        }
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional notes
+      description: Does the mouse work in hub.atk.pro? Which features work or fail in OpenATK?
+      placeholder: Optional details, firmware notes, or behavior observations...
+    validations:
+      required: false

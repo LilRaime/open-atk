@@ -4,13 +4,16 @@
   <p><strong>Native, ultra-lightweight desktop suite &amp; CLI for ATK / VXE gaming mice</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Rust-1.80%2B-d97706?style=flat&logo=rust&logoColor=white&labelColor=18181b" alt="Rust 1.80+" />
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-2563eb?style=flat&labelColor=18181b" alt="Platform Windows & Linux" />
-    <img src="https://img.shields.io/badge/License-GPL--3.0-059669?style=flat&labelColor=18181b" alt="License GPL-3.0" />
-    <img src="https://img.shields.io/badge/100%25%20Offline-Zero%20Electron-475569?style=flat&labelColor=18181b" alt="100% Offline" />
+    <a href="https://github.com/LilRaime/open-atk/releases/latest"><img src="https://img.shields.io/github/v/release/LilRaime/open-atk?style=flat-square&label=Release&color=2B303A&labelColor=181B21&logo=github&logoColor=ECEEF2" alt="Latest Release" /></a>
+    <a href="https://github.com/LilRaime/open-atk/actions/workflows/ci.yml"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/LilRaime/open-atk/badges/ci.json&style=flat-square" alt="CI Status" /></a>
+    <img src="https://img.shields.io/badge/Rust-1.87%2B-2B303A?style=flat-square&logo=rust&logoColor=ECEEF2&labelColor=181B21" alt="Rust 1.87+" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux-2B303A?style=flat-square&labelColor=181B21" alt="Platform Windows · Linux" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-2B303A?style=flat-square&labelColor=181B21" alt="License GPL-3.0" />
+    <img src="https://img.shields.io/badge/100%25%20Offline-Zero%20Electron-2B303A?style=flat-square&labelColor=181B21" alt="100% Offline" />
   </p>
 
   <p>
+    <a href="#download">Download</a> •
     <a href="#graphical-desktop-suite-open-atk">Desktop GUI</a> •
     <a href="#vxectl">vxectl CLI</a> •
     <a href="#linux-support">Linux Setup</a> •
@@ -22,15 +25,41 @@
 > [!IMPORTANT]
 > **Disclaimer:** This project is an independent, community-driven open-source software suite and is **NOT an official product of ATK or VXE**. This project has **no affiliation, sponsorship, endorsement, or association whatsoever** with [https://hub.atk.pro/](https://hub.atk.pro/) or [https://www.atk.store/](https://www.atk.store/). All trademarks, product names, logos, and brands belong exclusively to their respective owners.
 
-A cross-platform (Windows & Linux), lightweight, and performance configuration suite for **ATK** and **VXE** gaming mice (including VXE R1 Pro Max, Dragonfly F1, MAD R, and compatible Compx Nordic MCU models) written natively in Rust using userspace USB HID.
+A cross-platform (Windows & Linux), lightweight configuration suite for **ATK**, **VXE**, and **VGN** gaming mice (Compx / Nordic nRF MCU family) written natively in Rust using userspace USB HID.
 
-The desktop graphical interface provides a clean, native experience inspired by professional eSports peripheral hubs: dark graphite theme, intuitive navigation, accurate 1:1 hardware layout with amber radar hotspots, real-time button remapping, and a comprehensive macro editor with system-wide Windows input reproduction.
+The desktop interface uses a monochrome dark-grey visual system with embedded **Inter** typography, adaptive monochrome concentric key hotspots, verified EEPROM writes with automatic retries, multi-device wired USB-C & 2.4 GHz management, and a comprehensive macro editor with system-wide Windows input reproduction.
+
+---
+
+<a id="download"></a>
+## Download
+
+Prebuilt archives are published automatically on [GitHub Releases](https://github.com/LilRaime/open-atk/releases/latest):
+
+| Platform | Archive | Quick Install |
+| :--- | :--- | :--- |
+| **Windows (x64)** | `open-atk-windows-x64.zip` | Extract and run `.\install.ps1` (installs to `%LOCALAPPDATA%\OpenATK\bin`, adds to `PATH`, creates Start Menu shortcut) |
+| **Linux (x64)** | `open-atk-linux-x64.tar.gz` | Extract, run `open-atk` / `vxectl` directly, or grant rootless HID access via `sudo ./vxectl install-udev` (see [Linux Setup](#linux-support)) |
+
+### Supported Hardware Families
+
+| Family | Models | Sensor | Connection | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **VXE R1 Series** | R1, R1 SE, R1 SE+, R1 Pro, R1 Pro Max, R1 Ultra | PAW3395SE / PAW3395 | USB-C & 2.4 GHz | **Verified** (`R1SE+`, `R1 Pro Max`) |
+| **VGN Dragonfly F1** | F1, F1 Pro, F1 Pro Max, F1 MOBA | PAW3395 | USB-C & 2.4 GHz | Compatible (Compx V1) |
+| **ATK Mad R Series** | Mad R, Mad R+, Mad R Major, Mad R Major+ | PAW3395 / PAW3950 | USB-C & 2.4 GHz | Compatible (Compx V1) |
+| **ATK Blazing Sky F1 / X1** | F1 / X1 (Pro, Pro Max, Ultra, Ultimate, Extreme) | PAW3950 / Ultra | USB-C & 2.4 GHz | Experimental (Compx V1, `nRF52840`) |
+| **ATK Dragonfly A9** | A9 Ultimate / Ultra / Plus | PAW3950Ultra | USB-C & 2.4 GHz | Experimental (`0xFF05` / `nRF54L15` caveat*) |
+
+*\*Newer `nRF54L15` / Hub V3 revisions (including some A9 Ultimate batches and F1/X1 V2 mice) may expose 64-byte Protocol V2 (`0xFF05`) instead of Compx V1 (`0xFF02`). Run `vxectl probe --json` to check your device safely without writing to EEPROM.*
+
+See [Device Notes & Registers](docs/device-notes.md) for the complete VID/PID, CID/MID, and EEPROM register matrix.
 
 ---
 
 ## Graphical Desktop Suite: `open-atk`
 
-An ultra-fast, native Rust GUI powered by `egui` / `eframe`: instant startup (< 50 ms), tiny RAM footprint (~30 MB), zero electron/browser overhead, and 100% offline functionality.
+An ultra-fast, native Rust GUI powered by `egui` / `eframe`: instant startup (< 50 ms), tiny RAM footprint (~30 MB), zero Electron/browser overhead, and 100% offline functionality.
 
 <p align="center">
   <img src="docs/images/open-atk-r1se-black.png" alt="OpenATK Linux Desktop Suite" width="49%" />
@@ -40,7 +69,8 @@ An ultra-fast, native Rust GUI powered by `egui` / `eframe`: instant startup (< 
   <em>OpenATK running natively on Linux (GNOME desktop integration, VXE R1SE+) and Windows (VXE R1 Pro Max).</em>
 </p>
 
-### Quick Start:
+### Quick Start
+
 ```bash
 # Run GUI directly via Cargo (or specify `--bin open-atk`):
 cargo run --release --bin open-atk
@@ -60,77 +90,84 @@ Or launch the compiled executable:
 > [!TIP]
 > Prefer terminal scripts, hotkeys, or headless servers? Run the CLI with `cargo run --release -p vxectl` or explore the [**`vxectl` Command-Line Utility**](#vxectl) section below.
 
-### Key Capabilities:
-1. **Key Change Settings (1:1 Reference Layout)**:
-   - High-definition render of the mouse chassis with dynamic white and black themes.
-   - Pixel-accurate amber dotted radar hotspots on all functional switches.
-   - Direct interactive callout badges: Left Button, Middle Key, Right Click, Advance, Back, and DPI Cycle.
-   - Comprehensive remapping modal: assign native mouse actions, DPI controls, media & volume utilities, or **custom macros**.
-   - One-click factory reset (**Restore Default**).
-2. **Macro Settings & Automation**:
-   - Record physical keyboard keys in real time (`● Record Physical Key`).
-   - Add any custom key (`A-Z`, `0-9`, `F1-F12`, `Space`, `Enter`, `Tab`, `Shift`, `Ctrl`, `Alt`, etc.) with customizable down/up events.
-   - Full mouse action insertion (Left, Right, Middle clicks) and millisecond delay timers.
-   - **Trigger Modes**:
-     - **Single Run (`Once`)**: Executes the macro sequence once per trigger.
-     - **Hold to Repeat (`Hold`)**: Repeatedly loops the sequence as long as the mouse button is physically held down.
-     - **Toggle Loop (`Toggle`)**: Click once to start the infinite loop in background; click again to cleanly stop.
-   - **Import & Export**: Backup and share your macro library as portable `.json` files.
-   - **System-wide background execution:** Built-in low-level Windows hook (`WH_MOUSE_LL` + `SendInput`) ensures bound macros trigger reliably in all games and applications without physical button lockups.
-3. **DPI Settings**:
-   - Customize 4 individual sensitivity stages (50 to 26,000 DPI with 50 DPI precision).
-   - Quick competitive presets: 400, 800, 1200, 1600, 2400, 3200 DPI.
-   - Single-click active stage switching.
+### Key Capabilities
+
+1. **Key Change**
+   - Monochrome dark-grey layout with White and Black chassis themes.
+   - Adaptive monochrome concentric hotspots (`#14161A` on White, `#E6E7EA` on Black) with direct interactive callout badges for all 6 buttons (Left Button, Middle Key, Right Click, Advance, Back, DPI Cycle).
+   - Remapping modal for native mouse actions, **hardware keyboard keys & shortcuts** (USB HID Usage Page `0x07` + modifiers + `"Capture key"`, e.g. `Key: Ctrl+C`, `F13`, `Alt+Tab`, `Win+D`), DPI controls, media utilities (`Vol +/-`, `Mute`, `Play/Pause`, `Next/Prev Track`), or **custom macros**.
+   - Button-only `Restore default` with a floating **Undo** toast notification.
+2. **Macro Settings & Automation**
+   - Real-time sequence recorder (`● Record sequence`) capturing keys, modifiers (`Ctrl`/`Shift`/`Alt`), mouse clicks, and real elapsed delays with inline `WAIT` editing.
+   - Add custom keys (`A-Z`, `0-9`, `F1-F12`, `Space`, `Enter`, `Tab`, `Shift`, `Ctrl`, `Alt`, etc.) with customizable down/up events, mouse actions, and millisecond delays.
+   - **Trigger Modes**: `Once` (single run), `Hold` (repeat while pressed), and `Toggle` (background loop until clicked again).
+   - Automatic local persistence of macros and macro-to-button bindings (`macros.json` in `%APPDATA%\open-atk` / `~/.config/open-atk`) plus native OS file dialogs for `.json` import/export.
+   - **System-wide background execution on Windows:** Built-in low-level hook (`WH_MOUSE_LL` + `SendInput`) ensures bound macros trigger reliably in games and apps without locking physical buttons.
+3. **DPI Settings**
+   - Up to **6 configurable sensitivity stages** (`Add DPI file` / `Delete stage`).
+   - Full **50–30,000 DPI** range in 50 DPI steps (and **10–42,000 DPI** with 10-DPI step up to 10,000 on `PAW3950Ultra` sensors) with **separate X / Y axes**.
+   - Logarithmic sensitivity slider with per-stage color markers and quick presets (`400`, `800`, `1600`, `3200`).
+   - Per-stage indicator color swatches plus a floating custom color picker.
+4. **Performance Settings**
+   - Receiver polling frequency selection (`125–1000 Hz` on standard 1K dongles and wired USB-C, automatically unlocking `2000 / 4000 / 8000 Hz` on compatible 4K/8K wireless receivers) with latency interval details.
+5. **Parameter Settings**
+   - **Sensor**: Movement Synchronization, Lift-off Distance (`0.7 mm` on PAW3950, `1 mm`, `2 mm`), optional Sensor Angle Rotation (`-30°..+30°` when supported by firmware), Straight Line Correction, and Ripple Correction.
+   - **Buttons**: Key Debounce Delay pills (`0`, `1`, `2`, `4`, `8`, `15`, `20 ms`).
+   - **Power & Wireless**: Sleep Time (`30s`, `1m`, `2m`, `3m`, `5m`, `20m`, `25m`, `30m`) and Ultra Long Range mode.
+   - **Lighting**: DPI Light Effect (`Close`, `Always on`, `Breathing`) with brightness and speed controls.
+6. **Configuration Management**
+   - Live summary of onboard parameters loaded from the active mouse.
+   - **Onboard Profiles** (`P1`–`P4` + `"Save to flash"`) when reported by the connected mouse.
+   - Full profile backup and restore via native OS file dialogs using portable JSON files (100% compatible with `vxectl`).
+   - **Factory Reset** for all hardware settings (DPI stages, polling rate, sensor/power, LED, and button bindings) guarded by a confirmation dialog.
+7. **System Tray, Diagnostics & Preferences**
+   - Single-instance lock (relaunching activates the existing window instead of opening a duplicate process).
+   - Smart system tray with live battery tooltip and right-click quick-switch submenus for **DPI Stage** and **Onboard Profile**.
+   - Non-blocking autostart on login (`--minimized`) via native Win32 Registry API on Windows and desktop entry support on Linux.
+   - Low-battery desktop toast alerts (< 15%).
+   - Live diagnostics: battery voltage (mV), charge state, firmware version, CID/MID identity, wireless receiver RF ID, and USB VID/PID.
+
+<details>
+<summary><strong>Preview flags for hardware-gated features</strong></summary>
+
+To inspect UI layouts for hardware features your mouse or receiver does not support (preview clicks show a toast and never write unsupported commands to EEPROM):
+
+```powershell
+# All features at once (8K + onboard profiles + sensor angle + 0.7mm LOD + PAW3950Ultra)
+cargo run --release -- --preview-all
+
+# Individual views
+cargo run --release -- --preview-4k
+cargo run --release -- --preview-8k
+cargo run --release -- --preview-profiles
+cargo run --release -- --preview-angle
+cargo run --release -- --preview-lod
+cargo run --release -- --preview-ultra
+```
+
+</details>
 
 <p align="center">
-  <img src="docs/images/dpi-settings.png" alt="OpenATK DPI Settings" width="95%" />
+  <img src="docs/images/dpi-settings.png" alt="OpenATK DPI Settings" width="49%" />
+  <img src="docs/images/parameters.png" alt="OpenATK Parameter Settings" width="49%" />
 </p>
-
-4. **Performance Settings**:
-   - Receiver communication polling frequency (125 Hz, 250 Hz, 500 Hz, 1000 Hz).
-5. **Parameter Settings (1:1 Native Recreation of ATK Web Hub)**:
-   - **Movement Synchronization**: Toggle sensor Motion Sync to smooth mouse trajectories with SPI-USB sync.
-   - **Straight Line Correction**: Angle snapping algorithm correction for straight line design and drawing.
-   - **Ripple Correction**: High-speed sensor wave jitter elimination.
-   - **Ultra Long Range Mode**: Enhanced wireless transceiver power for long distances and noisy RF environments.
-   - **Key Debounce Delay**: Segmented pill selectors (`0ms`, `1ms`, `2ms`, `4ms`, `8ms`, `15ms`, `20ms`) to eliminate microswitch contact chatter.
-   - **Sleep Time Setting**: Secondary sleep delay options (`30s`, `1min`, `2min`, `3min`, `5min`, `20min`, `25min`, `30min`) to optimize battery longevity.
-   - **LOD Height Tolerance**: Lift-off Distance (`1mm`, `2mm`) paired with a live vector chassis hover gap illustration.
-   - **DPI Light Effect**: Control onboard LED indicators with modes (`Close`, `Always On`, `Breathing`), brightness levels (`Min`, `Medium`, `Max`), and effect speed (`Slowest`, `Medium`, `Fastest`).
-
 <p align="center">
-  <img src="docs/images/parameters.png" alt="OpenATK Parameter Settings" width="95%" />
+  <img src="docs/images/config-management.png" alt="OpenATK Configuration Management" width="49%" />
+  <img src="docs/images/other-settings.png" alt="OpenATK Other Settings & Diagnostics" width="49%" />
 </p>
-
-6. **System Tray & Background Daemon**:
-   - **Minimize to Tray**: Closing the window hides the application to the system notification area without interrupting active macros.
-   - **Live Battery Tooltip**: Hovering over the tray icon displays current device model, charge level (%), and charging status.
-   - **Windows / Linux Autostart**: Option to automatically start the background daemon on user logon (`--minimized`).
-   - **Low Battery Alert**: Automatic desktop toast notifications when any connected mouse drops below 15% battery.
-7. **Configuration Management**:
-   - Full onboard mouse profile backup and restore via portable JSON files (100% compatible with `vxectl`).
-   - Live hardware telemetry inspection, factory reset, and profile synchronization.
-
 <p align="center">
-  <img src="docs/images/config-management.png" alt="OpenATK Configuration Management" width="95%" />
-</p>
-
-8. **Other Settings & Diagnostics**:
-   - Real-time hardware telemetry: live battery voltage in millivolts (mV), charge state, firmware version, wireless receiver RF ID, and USB VID/PID.
-   - Independent window behavior preferences (minimize to tray on close, launch on startup, low battery alerts).
-
-<p align="center">
-  <img src="docs/images/other-settings.png" alt="OpenATK Other Settings & Diagnostics" width="95%" />
+  <em>DPI Settings, Parameter Settings, Configuration Management, and Hardware Diagnostics views.</em>
 </p>
 
 ---
 
 <a id="vxectl"></a>
-## ⚡ Command-Line Utility: `vxectl`
+## Command-Line Utility: `vxectl`
 
-For headless servers, competitive gaming scripts, and terminal power users with multi-device support, styled Unicode cards, ANSI colors, and structured JSON automation:
+For headless servers, competitive gaming scripts, and terminal power users with multi-device support, styled Unicode cards, ANSI colors, and structured JSON automation.
 
 ### 1. List Connected Devices
+
 ```bash
 vxectl list
 ```
@@ -161,7 +198,24 @@ vxectl list --json
 ```
 
 ### 2. Multi-Device Targeting (`-d` / `--device`)
-Target devices by index (`0, 1...`), model substring, or fast short abbreviations:
+
+Target devices by index (`0`, `1`...), model substring, or fast short abbreviations:
+
+```bash
+# Query status using short alias:
+vxectl -d r1pm battery
+vxectl -d r1p status
+vxectl -d r1sep set-stage 2
+vxectl -d f1pm battery
+vxectl -d madr set-polling 1000
+
+# Target by index:
+vxectl -d 0 status
+vxectl -d 1 battery
+```
+
+<details>
+<summary><strong>Supported model aliases (<code>-d &lt;ALIAS&gt;</code>)</strong></summary>
 
 | Device Model | Short Aliases (`-d <ALIAS>`) | Additional Aliases | Example Command |
 | :--- | :--- | :--- | :--- |
@@ -177,23 +231,15 @@ Target devices by index (`0, 1...`), model substring, or fast short abbreviation
 | **ATK Mad R+ / Major+** | `madrp`, `madr+` | `madrplus` | `vxectl -d madrp battery` |
 | **ATK X1 Pro Max** | `x1pm` | `x1promax`, `atkx1promax` | `vxectl -d x1pm status` |
 | **ATK X1 Pro** | `x1p` | `x1pro`, `atkx1pro` | `vxectl -d x1p status` |
-| **ATK X1 Ultra** | `x1u` | `x1ultra`, `atkx1ultra` | `vxectl -d x1u battery` |
+| **ATK X1 Ultra / Ultimate** | `x1u` | `x1ultra`, `x1ultimate`, `atkx1ultra` | `vxectl -d x1u battery` |
+| **ATK Blazing Sky F1 Ultimate** | `f1u` | `f1ult`, `f1ultimate`, `f1` | `vxectl -d f1u status` |
+| **ATK Dragonfly A9 Ultimate** | `a9u`, `a9` | `a9ult`, `a9ultimate`, `dragonfly` | `vxectl -d a9u status` |
 | *(Any Device by Index)* | `0`, `1`, `2`... | Slot order in `vxectl list` | `vxectl -d 0 battery` |
 
-```bash
-# Query status using short alias:
-vxectl -d r1pm battery
-vxectl -d r1p status
-vxectl -d r1sep set-stage 2
-vxectl -d f1pm battery
-vxectl -d madr set-polling 1000
-
-# Target by index:
-vxectl -d 0 status
-vxectl -d 1 battery
-```
+</details>
 
 ### 3. Comprehensive Device Status
+
 ```bash
 vxectl status
 # Or default shorthand:
@@ -224,7 +270,7 @@ Inspects all connected mice simultaneously with full sensor configuration, activ
 │  Sleep Timeout       : 1 min                                       │
 │  DPI Indicator LED   : Off (Closed)                                │
 │                                                                    │
-╰───────────────────────────────────────────────── vxectl v0.1.0 ────╯
+╰───────────────────────────────────────────────── vxectl v0.3.0 ────╯
 
 ╭── [1] VXE R1 Pro Max (2 of 2) ─────────────── ● 2.4 GHz Wireless ──╮
 │                                                                    │
@@ -250,7 +296,7 @@ Inspects all connected mice simultaneously with full sensor configuration, activ
 │  Sleep Timeout       : 1 min                                       │
 │  DPI Indicator LED   : Off (Closed)                                │
 │                                                                    │
-╰───────────────────────────────────────────────── vxectl v0.1.0 ────╯
+╰───────────────────────────────────────────────── vxectl v0.3.0 ────╯
 ```
 
 If a wireless mouse is in power-saving sleep mode, `vxectl` detects receiver presence and outputs a standby card:
@@ -259,15 +305,16 @@ If a wireless mouse is in power-saving sleep mode, `vxectl` detects receiver pre
 │                                                                    │
 │  Hardware Identity   : CID 2, MID 27                               │
 │  Receiver Status     : 2.4 GHz Dongle Online                       │
-│  Receiver RF ID      : 0x47, 0x1F, 0x56, 0x3E                      │
+│  Receiver RF ID      : 01 0F 6B                                    │
 │  Device Status       : Deep Sleep / Power Standby                  │
 │                                                                    │
 │  Note: Move or click the mouse to wake sensor telemetry.           │
 │                                                                    │
-╰───────────────────────────────────────────────── vxectl v0.1.0 ────╯
+╰───────────────────────────────────────────────── vxectl v0.3.0 ────╯
 ```
 
 ### 4. Structured JSON Telemetry & Automation (`--json`)
+
 Export full device telemetry in structured JSON for automation scripts, Waybar / Polybar status bars, or Home Assistant integration:
 
 ```bash
@@ -330,6 +377,7 @@ vxectl -d r1pm status --json
 </details>
 
 ### 5. Battery Telemetry
+
 ```bash
 vxectl battery
 # 85% (Discharging, 4.05 V)
@@ -339,6 +387,7 @@ vxectl battery --json
 ```
 
 ### 6. Switch DPI Stage
+
 ```bash
 # Query active stage:
 vxectl set-stage
@@ -348,6 +397,7 @@ vxectl set-stage 2
 ```
 
 ### 7. Configure Stage DPI
+
 ```bash
 # Set 1600 DPI on Stage 2:
 vxectl set-dpi 2 1600
@@ -357,6 +407,7 @@ vxectl set-dpi 2 1600 --y 1200
 ```
 
 ### 8. Polling Rate
+
 ```bash
 # Query current polling frequency:
 vxectl set-polling
@@ -366,10 +417,26 @@ vxectl set-polling 1000
 ```
 
 ### 9. Sensor & Switch Advanced Tuning
+
 ```bash
-# Query or set Lift-off Distance (1 = 1.0mm, 2 = 2.0mm):
+# Query or set Lift-off Distance (0.7 on PAW3950, 1 = 1.0mm, 2 = 2.0mm):
 vxectl set-lod
 vxectl set-lod 1
+vxectl set-lod 0.7
+
+# Switch active onboard memory profile (1..4) and flush to flash:
+vxectl set-profile 2
+vxectl commit
+
+# Query or set Sensor Angle Rotation (-30..+30 deg, or on/off):
+vxectl set-angle -10
+vxectl set-angle off
+
+# Remap a mouse button to a standard action, media key, or hardware keyboard shortcut:
+vxectl set-button back "Key: Ctrl+C"
+vxectl set-button forward "Key: F13"
+vxectl set-button dpi "Next Track"
+vxectl set-button back default
 
 # Query or set Debounce Delay (0 to 20 ms):
 vxectl set-debounce
@@ -385,6 +452,9 @@ vxectl set-straightline on
 # Toggle Ripple Control:
 vxectl set-ripple on
 
+# Toggle Ultra Long Range wireless mode:
+vxectl set-longrange on
+
 # Set Sleep Timeout (30s, 1m, 2m, 3m, 5m, 20m, 25m, 30m):
 vxectl set-sleep 5m
 
@@ -397,6 +467,7 @@ vxectl watch --interval 5
 ```
 
 ### 10. Profile Backup & Restore (`export` / `import`)
+
 ```bash
 # Export active onboard configuration to a portable JSON file:
 vxectl export my_mouse_backup.json
@@ -405,15 +476,29 @@ vxectl export my_mouse_backup.json
 vxectl import my_mouse_backup.json
 ```
 
-### 11. Disable ANSI Styling (`--no-color`)
+### 11. Hardware Diagnostics (`probe`)
+
+Inspect all enumerated `0x3554` / `0x373B` USB HID collections (including unsupported `0xFF05` Protocol V2 candidates) and read raw Compx V1 telemetry without writing a single byte to device EEPROM:
+
+```bash
+# Styled 70-column diagnostic cards:
+vxectl probe
+
+# Machine-readable JSON report (attach to GitHub Issues for new mouse support):
+vxectl probe --json
+```
+
+### 12. Disable ANSI Styling (`--no-color`)
+
 For plain ASCII output or automated log capture without escape codes, pass `--no-color` or define the `NO_COLOR=1` standard environment variable:
 ```bash
 vxectl --no-color status
 ```
 
-### 12. Shell Autocompletions (`completions` / `setup`)
+### 13. Shell Autocompletions (`completions` / `setup`)
 
-#### Automatic 1-Click Setup:
+#### Automatic 1-Click Setup
+
 You don't need to manually edit shell profiles. Run:
 ```bash
 vxectl install-completions
@@ -422,7 +507,8 @@ vxectl setup
 ```
 This automatically locates your shell profile (PowerShell `$PROFILE` on Windows, or `/usr/share/bash-completion` / `~/.bashrc` on Linux) and configures Tab autocompletions for you.
 
-#### Manual Configuration (if preferred):
+#### Manual Configuration
+
 ```bash
 # PowerShell:
 vxectl completions powershell | Out-String | Invoke-Expression
@@ -440,11 +526,12 @@ vxectl completions fish | source
 ---
 
 <a id="linux-support"></a>
-## 🐧 Linux Support & Installation
+## Linux Support & Installation
 
 OpenATK and `vxectl` are fully functional under Linux with userspace USB HID (`libudev`).
 
-### One-Command Installer:
+### One-Command Installer
+
 From the project root on Linux:
 ```bash
 sudo ./packaging/install.sh
@@ -455,7 +542,8 @@ This automatically:
 - Reloads and triggers `udevadm`
 - Installs the high-resolution desktop application icon and desktop launcher entry into system menus
 
-### Or Quick udev Setup via CLI:
+### Quick udev Setup via CLI
+
 ```bash
 sudo vxectl install-udev
 ```
@@ -464,12 +552,14 @@ sudo vxectl install-udev
 
 ## Building from Source
 
-### Prerequisites:
-- Rust 1.80+ (`rustup default stable`)
+### Prerequisites
+
+- Rust 1.87+ (`rustup default stable`)
 - On Windows: MinGW (`x86_64-pc-windows-gnu`) or MSVC (`x86_64-pc-windows-msvc`)
 - On Linux: `libudev-dev` and `pkg-config`
 
-### Windows:
+### Windows
+
 ```powershell
 cargo build --release --workspace
 ```
@@ -480,7 +570,8 @@ To install to your user `PATH` and create a Start Menu shortcut automatically:
 .\packaging\install.ps1
 ```
 
-### Linux:
+### Linux
+
 ```bash
 # Install core build & USB HID libraries
 sudo apt update && sudo apt install -y build-essential pkg-config libudev-dev
@@ -488,15 +579,15 @@ sudo apt update && sudo apt install -y build-essential pkg-config libudev-dev
 # Install GUI window dependencies (for egui / eframe desktop window)
 sudo apt install -y libxkbcommon-dev libx11-dev libwayland-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
 
-# Build entire workspace
-cargo build --release
+# Build both GUI and CLI binaries
+cargo build --release --workspace
 ```
 Binaries will be placed in `target/release/open-atk` and `target/release/vxectl`.
 
 ---
 
 <a id="docs"></a>
-## 📚 Technical Documentation
+## Technical Documentation
 
 Deep-dive engineering references for contributors and hardware researchers:
 

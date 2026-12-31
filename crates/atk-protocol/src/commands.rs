@@ -17,6 +17,8 @@ pub enum Command {
     ReadRegister { addr: u16, len: u8 },
     /* Write EEPROM register(s) */
     WriteRegister { addr: u16, data: Vec<u8> },
+    /* Query active onboard profile index (0..3) */
+    GetProfile,
     /* Switch active profile (0..3) */
     SetProfile(u8),
 }
@@ -47,6 +49,7 @@ impl Command {
                 body.extend_from_slice(data);
                 Packet::new_command(CMD_WRITE_EEPROM, &body)
             }
+            Command::GetProfile => Packet::new_command(CMD_CURRENT_PROFILE, &[]),
             Command::SetProfile(profile_idx) => {
                 let body = [0x00, 0x00, 0x00, 0x01, *profile_idx];
                 Packet::new_command(CMD_SET_PROFILE, &body)

@@ -3,6 +3,7 @@ name = "vxectl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "vxectl"
@@ -10,10 +11,10 @@ path = "src/main.rs"
 
 [dependencies]
 atk-hid.workspace = true
+atk-profile.workspace = true
 atk-protocol.workspace = true
 atk-device.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true

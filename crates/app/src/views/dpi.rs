@@ -16,6 +16,7 @@ use crate::ui_kit::{
 use crate::views::dpi_widgets::{
     color_swatch, dpi_slider, rainbow_swatch, render_floating_color_picker, SliderMarker,
 };
+use atk_protocol::DpiFamily;
 use eframe::egui::{Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 
 const MAX_STAGES: u8 = 6;
@@ -39,11 +40,23 @@ enum Axis {
 
 pub fn render_dpi_view(ui: &mut Ui, app: &mut AtkControlApp) {
     let can_add = app.mouse.stage_count < MAX_STAGES;
+    let active_family = if app.preview.paw3950_ultra {
+        DpiFamily::Ultra
+    } else {
+        app.mouse.dpi_family
+    };
+    let subtitle = if app.preview.paw3950_ultra && app.mouse.dpi_family == DpiFamily::Step50 {
+        "Preview: PAW3950Ultra (10–42,000 DPI, step 10)."
+    } else if active_family == DpiFamily::Ultra {
+        "PAW3950Ultra (10–42,000 DPI, step 10), X/Y axes and colors."
+    } else {
+        "Sensitivity stages, independent X/Y axes and indicator colors."
+    };
     let mut add_clicked = false;
     page_header(
         ui,
         "DPI Settings",
-        "Sensitivity stages, independent X/Y axes and indicator colors.",
+        subtitle,
         |ui| {
             if button_ex(ui, "Add DPI file", ButtonKind::Primary, can_add, None, Some(Glyph::Plus)).clicked() {
                 add_clicked = true;
@@ -215,17 +228,40 @@ fn render_axis_block(ui: &mut Ui, app: &mut AtkControlApp, s: u8, axis: Axis, ti
     let mut finished = false;
 
     /* Title row: label on the left, stepper pinned to the right */
+    let active_family = if app.preview.paw3950_ultra {
+        DpiFamily::Ultra
+    } else {
+        app.mouse.dpi_family
+    };
+    let prev_val = value;
     ui.horizontal(|ui| {
         ui.set_width(width);
         ui.label(RichText::new(title).font(font_semibold(15.5)).color(COLOR_TEXT_PRIMARY));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.allocate_ui_with_layout(Vec2::new(154.0, 32.0), Layout::left_to_right(Align::Center), |ui| {
-                let (c, f) = stepper(ui, ("dpi_stepper", s, axis as u8), &mut value, 50, 30000, 50);
+                let step = active_family.step_for(value);
+                let (c, f) = stepper(
+                    ui,
+                    ("dpi_stepper", s, axis as u8),
+                    &mut value,
+                    active_family.min_dpi(),
+                    active_family.max_dpi(),
+                    step,
+                );
                 changed |= c;
                 finished |= f;
             });
         });
     });
+    if (changed || finished) && !active_family.is_valid(value) {
+        if active_family == DpiFamily::Ultra && (10001..10050).contains(&value) {
+            value = if value > prev_val { 10050 } else { 10000 };
+        } else if active_family == DpiFamily::Ultra && (30001..30100).contains(&value) {
+            value = if value > prev_val { 30100 } else { 30000 };
+        } else {
+            value = active_family.snap(value);
+        }
+    }
     ui.add_space(10.0);
 
     /* Slider with a dot + label for every stage on the same axis */
@@ -240,7 +276,7 @@ fn render_axis_block(ui: &mut Ui, app: &mut AtkControlApp, s: u8, axis: Axis, ti
             }
         })
         .collect();
-    let (slider_changed, slider_finished) = dpi_slider(ui, width, &mut value, &markers);
+    let (slider_changed, slider_finished) = dpi_slider(ui, width, &mut value, active_family, &markers);
     changed |= slider_changed;
     finished |= slider_finished;
 
@@ -344,7 +380,7 @@ fn render_options_column(ui: &mut Ui, app: &mut AtkControlApp, s: u8, width: f32
 
     /* Floating full color picker (opened from the rainbow swatch) */
     if app.color_picker_open_stage == Some(s) && custom_rect != Rect::NOTHING {
-        render_floating_color_picker(ui.ctx(), app, s, custom_rect, opened_this_frame, r, g, b);
+        render_floating_color_picker(ui.ctx(), app, s, custom_rect, opened_this_frame, (r, g, b));
     }
 }
 
@@ -376,6 +412,18 @@ mod tests {
             app.mouse.active_stage = 1;
             let overflow = content_overflow(w, 780.0, |ui| render_dpi_view(ui, &mut app));
             assert!(overflow <= 1.0, "DPI view (6 stages) overflows by {overflow}pt at {w}pt wide");
+        }
+    }
+
+    #[test]
+    fn test_dpi_view_fits_in_ultra_preview() {
+        for &w in &WIDTHS {
+            let mut app = AtkControlApp::new();
+            app.preview.paw3950_ultra = true;
+            app.mouse.stages_dpi = vec![(450, 450), (1620, 1620), (10050, 10050), (42000, 42000)];
+            app.mouse.active_stage = 3;
+            let overflow = content_overflow(w, 780.0, |ui| render_dpi_view(ui, &mut app));
+            assert!(overflow <= 1.0, "DPI view (Ultra preview) overflows by {overflow}pt at {w}pt wide");
         }
     }
 }

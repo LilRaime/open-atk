@@ -9,7 +9,13 @@ use crate::theme::{
     font_semibold, COLOR_ACCENT, COLOR_ACCENT_TILE_ACTIVE, COLOR_BORDER, COLOR_CARD_BG,
     COLOR_INPUT_BG, COLOR_ROW_BG, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
 };
-use crate::ui_kit::{hairline_divider, option_pill, section_label, square_button, Glyph};
+use crate::ui_kit::{
+    button_ex, hairline_divider, option_pill, section_label, square_button, ButtonKind, Glyph,
+};
+use atk_protocol::{
+    format_shortcut_combo, hid_keycode_from_name, ShortcutSpec, MOD_LALT, MOD_LCTRL, MOD_LSHIFT,
+    MOD_LWIN,
+};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Rounding,
     Sense, Stroke, Ui, Vec2,
@@ -28,13 +34,15 @@ pub fn render_key_change_view(ui: &mut Ui, app: &mut AtkControlApp) {
     let (_response, painter) =
         ui.allocate_painter(Vec2::new(available_size.x, total_h), Sense::hover());
 
-    /* 1. Mouse image dimensions (matches 1:1 reference aspect ratio 234:442) */
+    /* 1. Mouse image dimensions (preserve texture aspect ratio at height 440) */
     let mouse_h = 440.0;
-    let mouse_w = 234.0;
-    let mouse_rect = Rect::from_center_size(center, Vec2::new(mouse_w, mouse_h));
 
     /* Render official transparent high-res PNG (pre-rendered natural drop shadow) */
     if let Some(texture) = app.current_mouse_texture() {
+        let [tw, th] = texture.size();
+        let aspect = tw as f32 / th.max(1) as f32;
+        let draw_w = (mouse_h * aspect).clamp(215.0, 240.0);
+        let mouse_rect = Rect::from_center_size(center, Vec2::new(draw_w, mouse_h));
         painter.image(
             texture.id(),
             mouse_rect,
@@ -468,7 +476,42 @@ fn render_button_remap_modal(
         .unwrap_or(("Button", "Disabled"));
 
     let mut new_action = None;
-    let mut close_modal = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if app.capturing_shortcut_key {
+        let events = ui.input(|i| i.events.clone());
+        for ev in events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = ev
+            {
+                if key == egui::Key::Escape {
+                    app.capturing_shortcut_key = false;
+                } else if let Some(name) = format_egui_key_for_hid(key) {
+                    let mut mods = 0u8;
+                    if modifiers.ctrl {
+                        mods |= MOD_LCTRL;
+                    }
+                    if modifiers.shift {
+                        mods |= MOD_LSHIFT;
+                    }
+                    if modifiers.alt {
+                        mods |= MOD_LALT;
+                    }
+                    if modifiers.mac_cmd || modifiers.command && !modifiers.ctrl {
+                        mods |= MOD_LWIN;
+                    }
+                    app.shortcut_mods = mods;
+                    app.shortcut_key = name;
+                    app.capturing_shortcut_key = false;
+                }
+                break;
+            }
+        }
+    }
+    let mut close_modal =
+        !app.capturing_shortcut_key && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if !opened_this_frame
         && ui.input(|i| i.pointer.primary_clicked())
         && ui
@@ -590,11 +633,91 @@ fn render_button_remap_modal(
                 hairline_divider(scroll_ui, inner_w);
                 scroll_ui.add_space(12.0);
 
+                section_label(scroll_ui, "Keyboard key & shortcut");
+                scroll_ui.add_space(6.0);
+                scroll_ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for (bit, label) in [
+                        (MOD_LCTRL, "Ctrl"),
+                        (MOD_LSHIFT, "Shift"),
+                        (MOD_LALT, "Alt"),
+                        (MOD_LWIN, "Win"),
+                    ] {
+                        let on = (app.shortcut_mods & bit) != 0;
+                        if option_pill(ui, label, on).clicked() {
+                            app.shortcut_mods ^= bit;
+                        }
+                    }
+                    let cap_label = if app.capturing_shortcut_key {
+                        "Press key..."
+                    } else {
+                        "Capture key"
+                    };
+                    if option_pill(ui, cap_label, app.capturing_shortcut_key).clicked() {
+                        app.capturing_shortcut_key = !app.capturing_shortcut_key;
+                    }
+                });
+
+                let keycode = hid_keycode_from_name(&app.shortcut_key).unwrap_or(0);
+                if app.shortcut_mods != 0 || keycode != 0 {
+                    let preview = format_shortcut_combo(ShortcutSpec {
+                        modifiers: app.shortcut_mods,
+                        keycode,
+                    });
+                    scroll_ui.add_space(8.0);
+                    scroll_ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            RichText::new(format!("Shortcut: {preview}"))
+                                .size(12.5)
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        if button_ex(
+                            ui,
+                            "Bind shortcut",
+                            ButtonKind::Primary,
+                            true,
+                            None,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            new_action = Some(format!("Key: {preview}"));
+                        }
+                    });
+                }
+
+                scroll_ui.add_space(8.0);
+                scroll_ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for &combo in &[
+                        "Space", "Enter", "Tab", "Esc", "F13", "Ctrl+C", "Ctrl+V", "Alt+Tab",
+                        "Win+D",
+                    ] {
+                        let full = format!("Key: {combo}");
+                        if option_pill(ui, combo, current_action == full).clicked() {
+                            new_action = Some(full);
+                        }
+                    }
+                });
+
+                scroll_ui.add_space(12.0);
+                hairline_divider(scroll_ui, inner_w);
+                scroll_ui.add_space(12.0);
+
                 section_label(scroll_ui, "Media & utility");
                 scroll_ui.add_space(6.0);
                 scroll_ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                    for &act in &["Vol +", "Vol -", "Mute", "Play/Pause", "Disabled"] {
+                    for &act in &[
+                        "Vol +",
+                        "Vol -",
+                        "Mute",
+                        "Play/Pause",
+                        "Next Track",
+                        "Prev Track",
+                        "Disabled",
+                    ] {
                         if option_pill(ui, act, current_action == act).clicked() {
                             new_action = Some(act.to_string());
                         }
@@ -607,11 +730,105 @@ fn render_button_remap_modal(
         /* Real hardware write and flash commit! */
         app.apply_button_mapping(selected_id, &act);
         app.selected_button_idx = None;
+        app.capturing_shortcut_key = false;
     }
 
     if close_modal {
         app.selected_button_idx = None;
+        app.capturing_shortcut_key = false;
     }
+}
+
+fn format_egui_key_for_hid(key: egui::Key) -> Option<String> {
+    let label = match key {
+        egui::Key::Space => "Space",
+        egui::Key::Enter => "Enter",
+        egui::Key::Tab => "Tab",
+        egui::Key::Backspace => "Backspace",
+        egui::Key::Delete => "Delete",
+        egui::Key::Insert => "Insert",
+        egui::Key::Home => "Home",
+        egui::Key::End => "End",
+        egui::Key::PageUp => "PageUp",
+        egui::Key::PageDown => "PageDown",
+        egui::Key::ArrowUp => "Up",
+        egui::Key::ArrowDown => "Down",
+        egui::Key::ArrowLeft => "Left",
+        egui::Key::ArrowRight => "Right",
+        egui::Key::Minus => "-",
+        egui::Key::Equals => "=",
+        egui::Key::OpenBracket => "[",
+        egui::Key::CloseBracket => "]",
+        egui::Key::Backslash => "\\",
+        egui::Key::Semicolon => ";",
+        egui::Key::Quote => "'",
+        egui::Key::Backtick => "`",
+        egui::Key::Comma => ",",
+        egui::Key::Period => ".",
+        egui::Key::Slash => "/",
+        egui::Key::Num0 => "0",
+        egui::Key::Num1 => "1",
+        egui::Key::Num2 => "2",
+        egui::Key::Num3 => "3",
+        egui::Key::Num4 => "4",
+        egui::Key::Num5 => "5",
+        egui::Key::Num6 => "6",
+        egui::Key::Num7 => "7",
+        egui::Key::Num8 => "8",
+        egui::Key::Num9 => "9",
+        egui::Key::A => "A",
+        egui::Key::B => "B",
+        egui::Key::C => "C",
+        egui::Key::D => "D",
+        egui::Key::E => "E",
+        egui::Key::F => "F",
+        egui::Key::G => "G",
+        egui::Key::H => "H",
+        egui::Key::I => "I",
+        egui::Key::J => "J",
+        egui::Key::K => "K",
+        egui::Key::L => "L",
+        egui::Key::M => "M",
+        egui::Key::N => "N",
+        egui::Key::O => "O",
+        egui::Key::P => "P",
+        egui::Key::Q => "Q",
+        egui::Key::R => "R",
+        egui::Key::S => "S",
+        egui::Key::T => "T",
+        egui::Key::U => "U",
+        egui::Key::V => "V",
+        egui::Key::W => "W",
+        egui::Key::X => "X",
+        egui::Key::Y => "Y",
+        egui::Key::Z => "Z",
+        egui::Key::F1 => "F1",
+        egui::Key::F2 => "F2",
+        egui::Key::F3 => "F3",
+        egui::Key::F4 => "F4",
+        egui::Key::F5 => "F5",
+        egui::Key::F6 => "F6",
+        egui::Key::F7 => "F7",
+        egui::Key::F8 => "F8",
+        egui::Key::F9 => "F9",
+        egui::Key::F10 => "F10",
+        egui::Key::F11 => "F11",
+        egui::Key::F12 => "F12",
+        egui::Key::F13 => "F13",
+        egui::Key::F14 => "F14",
+        egui::Key::F15 => "F15",
+        egui::Key::F16 => "F16",
+        egui::Key::F17 => "F17",
+        egui::Key::F18 => "F18",
+        egui::Key::F19 => "F19",
+        egui::Key::F20 => "F20",
+        egui::Key::F21 => "F21",
+        egui::Key::F22 => "F22",
+        egui::Key::F23 => "F23",
+        egui::Key::F24 => "F24",
+        _ => return None,
+    };
+    Some(label.to_string())
 }
 
 #[cfg(test)]

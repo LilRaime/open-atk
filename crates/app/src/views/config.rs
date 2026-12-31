@@ -2,75 +2,17 @@
 
 use crate::state::AtkControlApp;
 use crate::theme::{
-    font_semibold, COLOR_BORDER, COLOR_CARD_BG, COLOR_DANGER, COLOR_DANGER_BORDER, COLOR_ROW_BG,
-    COLOR_SUCCESS, COLOR_TEXT_DIM, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+    font_semibold, COLOR_ACCENT_TILE_ACTIVE, COLOR_BORDER, COLOR_CARD_BG, COLOR_DANGER,
+    COLOR_DANGER_BORDER, COLOR_INPUT_BG, COLOR_ROW_BG, COLOR_SUCCESS, COLOR_TEXT_DIM,
+    COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
 };
 use crate::ui_kit::{
     button_ex, hairline_divider, page_header, section_label, square_button, ButtonKind, Glyph,
 };
 use eframe::egui::{
-    self, Align, Color32, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2,
+    self, Align, Align2, Color32, CursorIcon, FontId, Layout, Margin, Pos2, Rect, RichText,
+    Rounding, Sense, Stroke, Ui, Vec2,
 };
-use serde::{Deserialize, Serialize};
-
-fn default_profile_name() -> String {
-    "OpenATK Profile".to_string()
-}
-
-fn default_stage_color() -> [u8; 3] {
-    [255, 255, 255]
-}
-
-fn default_sleep_idx() -> usize {
-    1
-}
-
-fn default_light_brightness() -> u8 {
-    2
-}
-
-fn default_light_speed() -> u8 {
-    1
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct StageDpiEntry {
-    pub stage: u8,
-    pub x: u32,
-    pub y: u32,
-    #[serde(default = "default_stage_color")]
-    pub color_rgb: [u8; 3],
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ExportedProfile {
-    pub model: String,
-    #[serde(default = "default_profile_name")]
-    pub profile_name: String,
-    pub polling_rate_hz: u16,
-    pub active_stage: u8,
-    pub stage_count: u8,
-    pub stages_dpi: Vec<StageDpiEntry>,
-    pub lod_mm: f32,
-    pub debounce_ms: u8,
-    pub motion_sync: bool,
-    #[serde(default)]
-    pub straight_line_correction: bool,
-    #[serde(default)]
-    pub ripple_control: bool,
-    #[serde(default)]
-    pub ultra_long_range: bool,
-    #[serde(default = "default_sleep_idx")]
-    pub sleep_time_idx: usize,
-    #[serde(default)]
-    pub dpi_light_mode: u8,
-    #[serde(default = "default_light_brightness")]
-    pub dpi_light_brightness: u8,
-    #[serde(default = "default_light_speed")]
-    pub dpi_light_speed: u8,
-    #[serde(default)]
-    pub button_mappings: Vec<String>,
-}
 
 pub fn render_config_management_view(ui: &mut Ui, app: &mut AtkControlApp) {
     let was_modal_open = app.factory_reset_modal_open;
@@ -85,6 +27,12 @@ pub fn render_config_management_view(ui: &mut Ui, app: &mut AtkControlApp) {
     let available_w = ui.available_width();
     let gap = 16.0_f32;
     let use_two_cols = available_w >= 680.0;
+    let show_profiles = app.mouse.active_profile.is_some() || app.preview.onboard_profiles;
+
+    if show_profiles {
+        render_onboard_profiles_bar(ui, app, available_w.floor());
+        ui.add_space(16.0);
+    }
 
     if use_two_cols {
         let left_w = ((available_w - gap) * 0.58).floor();
@@ -150,7 +98,7 @@ fn render_params_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui:
                     });
             });
         });
-        ui.add_space(16.0);
+        ui.add_space(13.0);
 
         let active_dpi = app
             .mouse
@@ -179,10 +127,10 @@ fn render_params_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui:
             ),
             (
                 "LOD height",
-                if app.mouse.lod_code == 2 {
-                    "2.0 mm (High)".to_string()
-                } else {
-                    "1.0 mm (Low)".to_string()
+                match app.mouse.lod_code {
+                    3 => "0.7 mm (Ultra-low)".to_string(),
+                    2 => "2.0 mm (High)".to_string(),
+                    _ => "1.0 mm (Low)".to_string(),
                 },
             ),
             ("Switch debounce", format!("{} ms", app.mouse.debounce_ms)),
@@ -199,31 +147,212 @@ fn render_params_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui:
                     summary_tile(ui, label, value, tile_w);
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(8.0);
         }
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         section_label(ui, "Features");
-        ui.add_space(8.0);
+        ui.add_space(6.0);
 
-        let features = [
-            ("Motion sync", app.mouse.motion_sync),
-            ("Straight line correction", app.mouse.straight_line_correction),
-            ("Ripple correction", app.mouse.ripple_control),
-            ("Ultra long range mode", app.mouse.ultra_long_range),
+        let mut features = vec![
+            ("Motion sync".to_string(), app.mouse.motion_sync),
+            (
+                "Straight line".to_string(),
+                app.mouse.straight_line_correction,
+            ),
+            ("Ripple control".to_string(), app.mouse.ripple_control),
+            ("Long range".to_string(), app.mouse.ultra_long_range),
         ];
+        if app.mouse.supports_angle || app.preview.sensor_angle {
+            features.push((
+                format!("Angle ({:+}°)", app.mouse.angle_degrees),
+                app.mouse.angle_enabled,
+            ));
+        }
 
-        for (i, (label, enabled)) in features.iter().enumerate() {
-            if i > 0 {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
-                ui.painter().line_segment(
-                    [Pos2::new(r.left(), r.center().y), Pos2::new(r.right(), r.center().y)],
-                    Stroke::new(1.0_f32, Color32::from_rgb(34, 38, 47)),
-                );
+        let chunks: Vec<_> = features.chunks(2).collect();
+        for (ri, pair) in chunks.iter().enumerate() {
+            if ri > 0 {
+                ui.add_space(8.0);
             }
-            feature_bool_row(ui, label, *enabled, inner_w);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = tile_gap;
+                for (label, enabled) in *pair {
+                    feature_bool_tile(ui, label, *enabled, tile_w);
+                }
+            });
         }
     })
+}
+
+/* Full-width compact toolbar for Onboard Memory Profiles (P1-P4) + Flash Commit */
+fn render_onboard_profiles_bar(
+    ui: &mut Ui,
+    app: &mut AtkControlApp,
+    width: f32,
+) -> egui::Response {
+    let margin_x = 18.0_f32;
+    let margin_y = 12.0_f32;
+    let inner_w = (width - margin_x * 2.0 - 2.0).max(160.0_f32);
+    let active_slot = app.mouse.active_profile.unwrap_or(app.preview_active_profile);
+    let subtitle = if app.mouse.active_profile.is_some() {
+        "Switch active memory slot and save to flash"
+    } else {
+        "Preview · onboard slots unavailable on this mouse"
+    };
+
+    let seg_bar_w = 186.0_f32;
+    let seg_bar_h = 36.0_f32;
+    let save_w = 116.0_f32;
+    let ctrl_gap = 10.0_f32;
+    let controls_w = seg_bar_w + ctrl_gap + save_w;
+
+    let mut clicked_slot: Option<u8> = None;
+    let mut save_clicked = false;
+
+    let render_segmented_slots = |ui: &mut Ui, active: u8, clicked: &mut Option<u8>| {
+        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(seg_bar_w, seg_bar_h), Sense::hover());
+        ui.painter().rect(
+            bar_rect,
+            Rounding::same(10.0),
+            COLOR_INPUT_BG,
+            Stroke::new(1.0_f32, COLOR_BORDER),
+        );
+        let pad = 3.0_f32;
+        let seg_w = (bar_rect.width() - pad * 2.0) / 4.0;
+        let seg_h = bar_rect.height() - pad * 2.0;
+
+        for slot in 0..4_u8 {
+            let x = bar_rect.min.x + pad + (slot as f32) * seg_w;
+            let seg_rect = Rect::from_min_size(
+                Pos2::new(x, bar_rect.min.y + pad),
+                Vec2::new(seg_w, seg_h),
+            );
+            let resp = ui.allocate_rect(seg_rect, Sense::click());
+            let is_active = active == slot;
+            let hovered = resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if is_active {
+                ui.painter().rect_filled(seg_rect, Rounding::same(7.0), COLOR_ACCENT_TILE_ACTIVE);
+            } else if hovered {
+                ui.painter().rect_filled(seg_rect, Rounding::same(7.0), Color32::from_rgb(24, 27, 33));
+            }
+            let text_color = if is_active || hovered {
+                COLOR_TEXT_PRIMARY
+            } else {
+                COLOR_TEXT_MUTED
+            };
+            let font = if is_active {
+                font_semibold(12.5)
+            } else {
+                FontId::proportional(12.5)
+            };
+            ui.painter().text(
+                seg_rect.center(),
+                Align2::CENTER_CENTER,
+                format!("P{}", slot + 1),
+                font,
+                text_color,
+            );
+            if resp.clicked() {
+                *clicked = Some(slot);
+            }
+        }
+    };
+
+    let resp = egui::Frame::none()
+        .fill(COLOR_CARD_BG)
+        .stroke(Stroke::new(1.0_f32, COLOR_BORDER))
+        .rounding(Rounding::same(14.0))
+        .inner_margin(Margin::symmetric(margin_x, margin_y))
+        .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            if width >= 680.0 {
+                let text_w = (inner_w - controls_w - 16.0).max(120.0);
+                ui.horizontal(|ui| {
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.vertical(|ui| {
+                        ui.set_min_width(text_w);
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("Onboard profiles")
+                                .font(font_semibold(15.5))
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(subtitle).size(12.0).color(COLOR_TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = ctrl_gap;
+                        if button_ex(
+                            ui,
+                            "Save to flash",
+                            ButtonKind::Ghost,
+                            true,
+                            Some(save_w),
+                            None,
+                        )
+                        .clicked()
+                        {
+                            save_clicked = true;
+                        }
+                        render_segmented_slots(ui, active_slot, &mut clicked_slot);
+                    });
+                });
+            } else {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        RichText::new("Onboard profiles")
+                            .font(font_semibold(15.5))
+                            .color(COLOR_TEXT_PRIMARY),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(subtitle).size(12.0).color(COLOR_TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = ctrl_gap;
+                    render_segmented_slots(ui, active_slot, &mut clicked_slot);
+                    if button_ex(
+                        ui,
+                        "Save to flash",
+                        ButtonKind::Ghost,
+                        true,
+                        Some(save_w),
+                        None,
+                    )
+                    .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                });
+            }
+        })
+        .response;
+
+    if let Some(slot) = clicked_slot {
+        app.apply_profile(slot);
+    }
+    if save_clicked {
+        app.flush_profile();
+    }
+
+    resp
 }
 
 /* Column 2 Top: Profile Backup (Export / Import JSON) */
@@ -263,16 +392,16 @@ fn render_backup_card(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> egui:
         });
 
         if export_clicked {
-            export_profile_json(app);
+            app.open_export_profile_dialog();
         }
         if import_clicked {
-            import_profile_json(app);
+            app.open_import_profile_dialog();
         }
 
         ui.add_space(12.0);
         ui.add(
             egui::Label::new(
-                RichText::new("open_atk_profile.json · compatible with vxectl CLI")
+                RichText::new("Portable JSON · compatible with vxectl CLI")
                     .size(11.5)
                     .color(COLOR_TEXT_DIM),
             )
@@ -470,110 +599,6 @@ fn render_factory_reset_modal(
     }
 }
 
-fn export_profile_json(app: &mut AtkControlApp) {
-    let count = app.mouse.stage_count.clamp(1, 6) as usize;
-    let mut stages_dpi = Vec::with_capacity(count);
-    for idx in 0..count {
-        let (x, y) = app.mouse.stages_dpi.get(idx).copied().unwrap_or((800, 800));
-        let (r, g, b) = app
-            .mouse
-            .stage_colors
-            .get(idx)
-            .copied()
-            .unwrap_or((255, 255, 255));
-        stages_dpi.push(StageDpiEntry {
-            stage: (idx + 1) as u8,
-            x,
-            y,
-            color_rgb: [r, g, b],
-        });
-    }
-
-    let profile = ExportedProfile {
-        model: app.mouse.model_name.clone(),
-        profile_name: "OpenATK Profile".to_string(),
-        polling_rate_hz: app.mouse.polling_rate,
-        active_stage: app.mouse.active_stage + 1,
-        stage_count: app.mouse.stage_count,
-        stages_dpi,
-        lod_mm: if app.mouse.lod_code == 2 { 2.0 } else { 1.0 },
-        debounce_ms: app.mouse.debounce_ms,
-        motion_sync: app.mouse.motion_sync,
-        straight_line_correction: app.mouse.straight_line_correction,
-        ripple_control: app.mouse.ripple_control,
-        ultra_long_range: app.mouse.ultra_long_range,
-        sleep_time_idx: app.mouse.sleep_time_idx,
-        dpi_light_mode: app.mouse.dpi_light_mode,
-        dpi_light_brightness: app.mouse.dpi_light_brightness,
-        dpi_light_speed: app.mouse.dpi_light_speed,
-        button_mappings: app.mouse.buttons.iter().map(|b| b.action.clone()).collect(),
-    };
-
-    if let Ok(json_str) = serde_json::to_string_pretty(&profile) {
-        let export_path = "open_atk_profile.json";
-        if std::fs::write(export_path, json_str).is_ok() {
-            app.set_info(format!("Profile saved to {}", export_path));
-        } else {
-            app.set_status("Failed to save profile", true);
-        }
-    }
-}
-
-fn import_profile_json(app: &mut AtkControlApp) {
-    let import_path = "open_atk_profile.json";
-    match std::fs::read_to_string(import_path) {
-        Ok(json_str) => match serde_json::from_str::<ExportedProfile>(&json_str) {
-            Ok(profile) => {
-                let target_count = profile.stage_count.clamp(1, 6);
-                app.mouse.stage_count = target_count;
-                if let Some(tx) = &app.action_tx {
-                    let _ = tx.send(crate::state::DeviceAction::SetStageCount(target_count));
-                }
-                for entry in &profile.stages_dpi {
-                    if entry.stage >= 1 && entry.stage <= target_count {
-                        let idx = entry.stage - 1;
-                        app.apply_dpi(idx, entry.x, entry.y);
-                        app.apply_stage_color(
-                            idx,
-                            entry.color_rgb[0],
-                            entry.color_rgb[1],
-                            entry.color_rgb[2],
-                        );
-                    }
-                }
-
-                let active_zero_based = profile.active_stage.saturating_sub(1).min(target_count - 1);
-                app.apply_active_stage(active_zero_based);
-                app.apply_polling(profile.polling_rate_hz);
-
-                let lod_code = if profile.lod_mm >= 1.5 { 2 } else { 1 };
-                app.apply_lod(lod_code);
-                app.apply_debounce(profile.debounce_ms);
-                app.apply_motion_sync(profile.motion_sync);
-                app.apply_straight_line(profile.straight_line_correction);
-                app.apply_ripple_control(profile.ripple_control);
-                app.apply_ultra_long_range(profile.ultra_long_range);
-                app.apply_sleep_time(profile.sleep_time_idx);
-                app.apply_dpi_light(
-                    profile.dpi_light_mode,
-                    profile.dpi_light_brightness,
-                    profile.dpi_light_speed,
-                );
-
-                for (idx, act) in profile.button_mappings.iter().enumerate() {
-                    if idx < app.mouse.buttons.len() {
-                        app.apply_button_mapping(idx, act);
-                    }
-                }
-
-                app.set_status("Profile imported", false);
-            }
-            Err(e) => app.set_status(format!("Invalid profile JSON format: {e}"), true),
-        },
-        Err(_) => app.set_status("Profile file not found", true),
-    }
-}
-
 fn summary_tile(ui: &mut Ui, label: &str, value: &str, width: f32) {
     let margin_x = 12.0_f32;
     let inner_w = (width - margin_x * 2.0).max(60.0);
@@ -581,12 +606,12 @@ fn summary_tile(ui: &mut Ui, label: &str, value: &str, width: f32) {
         .fill(COLOR_ROW_BG)
         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 53)))
         .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::symmetric(margin_x, 10.0))
+        .inner_margin(Margin::symmetric(margin_x, 9.0))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
-                ui.set_min_height(36.0);
+                ui.set_min_height(34.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.label(RichText::new(label).size(11.5).color(COLOR_TEXT_MUTED));
                 ui.add(
@@ -601,26 +626,33 @@ fn summary_tile(ui: &mut Ui, label: &str, value: &str, width: f32) {
         });
 }
 
-fn feature_bool_row(ui: &mut Ui, label: &str, enabled: bool, inner_w: f32) {
+fn feature_bool_tile(ui: &mut Ui, label: &str, enabled: bool, width: f32) {
     let (dot_col, text_col, state_text) = if enabled {
         (COLOR_SUCCESS, COLOR_SUCCESS, "Enabled")
     } else {
         (COLOR_TEXT_DIM, COLOR_TEXT_MUTED, "Disabled")
     };
+    let margin_x = 12.0_f32;
+    let inner_w = (width - margin_x * 2.0).max(60.0);
 
-    ui.add_space(9.0);
-    ui.horizontal(|ui| {
-        ui.set_min_width(inner_w);
-        ui.set_max_width(inner_w);
-        ui.label(RichText::new(label).size(13.0).color(COLOR_TEXT_PRIMARY));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(state_text).size(12.5).color(text_col));
-            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-            ui.painter().circle_filled(dot_rect.center(), 3.0, dot_col);
+    egui::Frame::none()
+        .fill(COLOR_ROW_BG)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 53)))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::symmetric(margin_x, 8.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.label(RichText::new(label).size(12.5).color(COLOR_TEXT_PRIMARY));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(state_text).size(12.0).color(text_col));
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 3.0, dot_col);
+                });
+            });
         });
-    });
-    ui.add_space(9.0);
 }
 
 fn card_container<R>(
@@ -657,8 +689,10 @@ mod tests {
     fn test_config_view_layout_at_1920() {
         let ctx = eframe::egui::Context::default();
         crate::theme::setup_custom_theme(&ctx);
-        let mut raw_input = eframe::egui::RawInput::default();
-        raw_input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)));
+        let raw_input = eframe::egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
+            ..Default::default()
+        };
 
         let mut app = AtkControlApp::new();
 
@@ -792,5 +826,89 @@ mod tests {
         assert_eq!(app.mouse.dpi_light_brightness, 2);
         assert_eq!(app.mouse.dpi_light_speed, 1);
         assert_eq!(app.mouse.buttons[4].action, "Advance");
+    }
+
+    #[test]
+    fn test_config_view_fits_with_onboard_profiles_card() {
+        for &w in &WIDTHS {
+            let mut app = AtkControlApp::new();
+            app.preview.onboard_profiles = true;
+            app.preview_active_profile = 1;
+            let overflow =
+                content_overflow(w, 780.0, |ui| render_config_management_view(ui, &mut app));
+            assert!(
+                overflow <= 1.0,
+                "Config view (onboard profiles) overflows by {overflow}pt at {w}pt wide"
+            );
+        }
+
+        let ctx = eframe::egui::Context::default();
+        crate::theme::setup_custom_theme(&ctx);
+        let mut app = AtkControlApp::new();
+        app.preview.onboard_profiles = true;
+        app.preview_active_profile = 1;
+
+        let mut bar_h = 0.0_f32;
+        let mut left_h = 0.0_f32;
+        let mut right_h = 0.0_f32;
+        for _ in 0..2 {
+            let raw_input = eframe::egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1008.0, 780.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw_input, |ctx| {
+                eframe::egui::SidePanel::left("test_sidebar")
+                    .exact_width(250.0)
+                    .show(ctx, |_| {});
+                eframe::egui::CentralPanel::default()
+                    .frame(eframe::egui::Frame::none().inner_margin(Margin {
+                        left: 24.0,
+                        right: 24.0,
+                        top: 24.0,
+                        bottom: 12.0,
+                    }))
+                    .show(ctx, |ui| {
+                        let avail_w = ui.available_width().floor();
+                        bar_h = render_onboard_profiles_bar(ui, &mut app, avail_w).rect.height();
+                        ui.add_space(16.0);
+                        let gap = 16.0_f32;
+                        let left_w = ((avail_w - gap) * 0.58).floor();
+                        let right_w = (avail_w - gap - left_w).floor();
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    left_h = render_params_card(ui, &mut app, left_w).rect.height();
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(right_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    let r_top = render_backup_card(ui, &mut app, right_w).rect;
+                                    ui.add_space(16.0);
+                                    let r_bot = render_factory_reset_card(ui, &mut app, right_w).rect;
+                                    right_h = r_bot.max.y - r_top.min.y;
+                                },
+                            );
+                        });
+                    });
+            });
+        }
+
+        assert!(
+            bar_h <= 68.0,
+            "Onboard profiles bar should stay compact (got {bar_h}pt)"
+        );
+        assert!(
+            left_h <= 390.0,
+            "Current profile card should stay compact (got {left_h}pt)"
+        );
+        assert!(
+            (left_h - right_h).abs() <= 75.0,
+            "Columns should stay balanced (left={left_h}pt, right={right_h}pt)"
+        );
     }
 }

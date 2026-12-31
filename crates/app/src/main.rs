@@ -7,12 +7,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod device_selector;
+mod file_dialog;
 mod icons;
 mod macro_player;
 mod models;
 mod preferences;
 mod sidebar;
+mod single_instance;
 mod state;
+mod state_io;
 mod theme;
 mod toast;
 mod tray;
@@ -32,6 +35,12 @@ const EMBEDDED_VGN_F1_WHITE_PNG: &[u8] = include_bytes!("../assets/mice/vgn_f1_w
 const EMBEDDED_VGN_F1_BLACK_PNG: &[u8] = include_bytes!("../assets/mice/vgn_f1_black.png");
 const EMBEDDED_ATK_MADR_WHITE_PNG: &[u8] = include_bytes!("../assets/mice/atk_madr_white.png");
 const EMBEDDED_ATK_MADR_BLACK_PNG: &[u8] = include_bytes!("../assets/mice/atk_madr_black.png");
+const EMBEDDED_ATK_F1_WHITE_PNG: &[u8] = include_bytes!("../assets/mice/atk_blazing_sky_f1_white.png");
+const EMBEDDED_ATK_F1_BLACK_PNG: &[u8] = include_bytes!("../assets/mice/atk_blazing_sky_f1_black.png");
+const EMBEDDED_ATK_X1_WHITE_PNG: &[u8] = include_bytes!("../assets/mice/atk_blazing_sky_x1_white.png");
+const EMBEDDED_ATK_X1_BLACK_PNG: &[u8] = include_bytes!("../assets/mice/atk_blazing_sky_x1_black.png");
+const EMBEDDED_ATK_A9_WHITE_PNG: &[u8] = include_bytes!("../assets/mice/atk_dragonfly_a9_ultimate_white.png");
+const EMBEDDED_ATK_A9_BLACK_PNG: &[u8] = include_bytes!("../assets/mice/atk_dragonfly_a9_ultimate_black.png");
 /* Embedded official ATK vector logo rendered in high resolution */
 const EMBEDDED_ATK_LOGO_PNG: &[u8] = include_bytes!("../assets/atk_logo.png");
 /* Embedded application window/taskbar icon (256x256) */
@@ -51,11 +60,74 @@ fn load_window_icon() -> Option<egui::IconData> {
     }
 }
 
+fn parse_preview_args<I: Iterator<Item = String>>(
+    mut args: I,
+) -> (models::PreviewFeatures, Option<NavItem>) {
+    let parse_polling = |val: &str| -> Option<u16> {
+        match val.to_ascii_lowercase().as_str() {
+            "4k" | "4000" => Some(4000),
+            "8k" | "8000" => Some(8000),
+            _ => None,
+        }
+    };
+
+    let mut preview = models::PreviewFeatures::default();
+    let mut initial_nav: Option<NavItem> = None;
+
+    while let Some(arg) = args.next() {
+        if arg == "--preview-all" {
+            preview.polling_ceiling = Some(8000);
+            preview.onboard_profiles = true;
+            preview.sensor_angle = true;
+            preview.lod_07mm = true;
+            preview.paw3950_ultra = true;
+        } else if arg == "--preview-4k" {
+            preview.polling_ceiling = Some(4000);
+            initial_nav.get_or_insert(NavItem::PerformanceSettings);
+        } else if arg == "--preview-8k" {
+            preview.polling_ceiling = Some(8000);
+            initial_nav.get_or_insert(NavItem::PerformanceSettings);
+        } else if arg == "--preview-polling" {
+            if let Some(val) = args.next() {
+                if let Some(hz) = parse_polling(&val) {
+                    preview.polling_ceiling = Some(hz);
+                    initial_nav.get_or_insert(NavItem::PerformanceSettings);
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--preview-polling=") {
+            if let Some(hz) = parse_polling(val) {
+                preview.polling_ceiling = Some(hz);
+                initial_nav.get_or_insert(NavItem::PerformanceSettings);
+            }
+        } else if arg == "--preview-profiles" {
+            preview.onboard_profiles = true;
+            initial_nav.get_or_insert(NavItem::ConfigManagement);
+        } else if arg == "--preview-angle" {
+            preview.sensor_angle = true;
+            initial_nav.get_or_insert(NavItem::ParameterSettings);
+        } else if arg == "--preview-lod" {
+            preview.lod_07mm = true;
+            initial_nav.get_or_insert(NavItem::ParameterSettings);
+        } else if arg == "--preview-ultra" {
+            preview.paw3950_ultra = true;
+            initial_nav.get_or_insert(NavItem::DpiSettings);
+        }
+    }
+    (preview, initial_nav)
+}
+
 fn main() -> eframe::Result<()> {
+    /* Ensure only one OpenATK instance owns the USB HID channel and tray icon */
+    let _instance_guard = match single_instance::acquire_or_activate() {
+        Some(guard) => guard,
+        None => return Ok(()),
+    };
+
     /* Initialize Windows native dark mode early for standard Win32 menus and controls */
     tray::enable_dark_mode_for_app();
 
     let start_minimized = std::env::args().any(|arg| arg == "--minimized" || arg == "-m");
+    let (preview_features, initial_nav) = parse_preview_args(std::env::args());
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 800.0])
@@ -101,6 +173,10 @@ fn main() -> eframe::Result<()> {
             if start_minimized {
                 app.is_minimized_to_tray = true;
             }
+            app.preview = preview_features;
+            if let Some(nav) = initial_nav {
+                app.active_nav = nav;
+            }
 
             /* Load and register embedded mouse textures for all supported families */
             let load_tex = |name: &str, bytes: &[u8]| -> Option<egui::TextureHandle> {
@@ -120,6 +196,12 @@ fn main() -> eframe::Result<()> {
             let f1_b = load_tex("vgn_f1_black", EMBEDDED_VGN_F1_BLACK_PNG);
             let madr_w = load_tex("atk_madr_white", EMBEDDED_ATK_MADR_WHITE_PNG);
             let madr_b = load_tex("atk_madr_black", EMBEDDED_ATK_MADR_BLACK_PNG);
+            let atk_f1_w = load_tex("atk_f1_white", EMBEDDED_ATK_F1_WHITE_PNG);
+            let atk_f1_b = load_tex("atk_f1_black", EMBEDDED_ATK_F1_BLACK_PNG);
+            let atk_x1_w = load_tex("atk_x1_white", EMBEDDED_ATK_X1_WHITE_PNG);
+            let atk_x1_b = load_tex("atk_x1_black", EMBEDDED_ATK_X1_BLACK_PNG);
+            let atk_a9_w = load_tex("atk_a9_white", EMBEDDED_ATK_A9_WHITE_PNG);
+            let atk_a9_b = load_tex("atk_a9_black", EMBEDDED_ATK_A9_BLACK_PNG);
 
             app.vxe_r1_white_texture = r1_w.clone();
             app.vxe_r1_black_texture = r1_b.clone();
@@ -132,6 +214,15 @@ fn main() -> eframe::Result<()> {
 
             app.atk_madr_white_texture = madr_w;
             app.atk_madr_black_texture = madr_b;
+
+            app.atk_f1_white_texture = atk_f1_w;
+            app.atk_f1_black_texture = atk_f1_b;
+
+            app.atk_x1_white_texture = atk_x1_w;
+            app.atk_x1_black_texture = atk_x1_b;
+
+            app.atk_a9_white_texture = atk_a9_w;
+            app.atk_a9_black_texture = atk_a9_b;
 
             /* Load and register the embedded ATK logo texture */
             if let Ok(img) = image::load_from_memory(EMBEDDED_ATK_LOGO_PNG) {
@@ -166,6 +257,7 @@ impl eframe::App for AtkControlApp {
         /* Check if user selected Exit from system tray context menu */
         if tray::should_exit() {
             self.preferences.save();
+            self.sync_and_save_macros();
             tray::remove_tray();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             std::process::exit(0);
@@ -181,6 +273,7 @@ impl eframe::App for AtkControlApp {
                 tray::trim_working_set();
             } else {
                 self.preferences.save();
+                self.sync_and_save_macros();
                 tray::remove_tray();
                 std::process::exit(0);
             }
@@ -189,16 +282,29 @@ impl eframe::App for AtkControlApp {
         /* Check low battery threshold and show desktop toast notification */
         self.check_low_battery_warning();
 
-        /* Update tray tooltip with live model and battery status */
-        let tray_tooltip = if self.connected {
-            format!("OpenATK: {} ({}%)", self.mouse.model_name, self.mouse.battery_pct)
-        } else {
-            "OpenATK (Searching for mouse...)".to_string()
-        };
-        tray::update_tray_tooltip(&tray_tooltip);
-
         /* Drain updates from background worker thread (zero latency, zero UI blocking) */
         self.drain_device_updates();
+        self.drain_file_dialog_results();
+
+        /* Execute quick-switch actions triggered from the system tray menu */
+        for action in tray::take_tray_actions() {
+            match action {
+                tray::TrayAction::SwitchStage(s) => self.apply_active_stage(s),
+                tray::TrayAction::SwitchProfile(p) => self.apply_profile(p),
+            }
+        }
+
+        /* Update tray tooltip and quick-switch menu state */
+        tray::update_tray_state(tray::TraySnapshot {
+            connected: self.connected,
+            model_name: self.mouse.model_name.clone(),
+            battery_pct: self.mouse.battery_pct,
+            is_charging: self.mouse.is_charging,
+            active_stage: self.mouse.active_stage,
+            stage_count: self.mouse.stage_count,
+            stages_dpi: self.mouse.stages_dpi.clone(),
+            active_profile: self.mouse.active_profile,
+        });
 
         /* If minimized to tray, sleep to prevent winit from busy-waiting on hidden window */
         if self.is_minimized_to_tray {

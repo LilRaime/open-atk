@@ -2,11 +2,8 @@
 
 use crate::state::AtkControlApp;
 use crate::theme::{COLOR_ACCENT, COLOR_BORDER, COLOR_CARD_BG, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY};
+use atk_protocol::DpiFamily;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2};
-
-const DPI_MIN: u32 = 50;
-const DPI_MAX: u32 = 30000;
-const DPI_STEP: u32 = 50;
 
 /* Stage marker drawn on the slider track (one per DPI stage) */
 pub struct SliderMarker {
@@ -15,20 +12,29 @@ pub struct SliderMarker {
     pub active: bool,
 }
 
-/* Logarithmic scale keeps common gaming values (400..3200) well separated while still reaching 30000 */
-fn dpi_to_t(value: u32) -> f32 {
-    let v = value.clamp(DPI_MIN, DPI_MAX) as f32;
-    ((v / DPI_MIN as f32).ln() / (DPI_MAX as f32 / DPI_MIN as f32).ln()).clamp(0.0, 1.0)
+/* Logarithmic scale keeps common gaming values (400..3200) well separated while reaching the sensor max */
+fn dpi_to_t(value: u32, family: DpiFamily) -> f32 {
+    let min = family.min_dpi() as f32;
+    let max = family.max_dpi() as f32;
+    let v = value.clamp(family.min_dpi(), family.max_dpi()) as f32;
+    ((v / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
 }
 
-fn t_to_dpi(t: f32) -> u32 {
-    let raw = DPI_MIN as f32 * (DPI_MAX as f32 / DPI_MIN as f32).powf(t.clamp(0.0, 1.0));
-    let snapped = ((raw / DPI_STEP as f32).round() as u32) * DPI_STEP;
-    snapped.clamp(DPI_MIN, DPI_MAX)
+fn t_to_dpi(t: f32, family: DpiFamily) -> u32 {
+    let min = family.min_dpi() as f32;
+    let max = family.max_dpi() as f32;
+    let raw = min * (max / min).powf(t.clamp(0.0, 1.0));
+    family.snap(raw.round() as u32)
 }
 
-/* Amber slider with a white knob and a colored dot + value label for every stage. Returns (changed, finished) */
-pub fn dpi_slider(ui: &mut Ui, width: f32, value: &mut u32, markers: &[SliderMarker]) -> (bool, bool) {
+/* Log-scale DPI slider with a light knob and a colored dot + value label for every stage. Returns (changed, finished) */
+pub fn dpi_slider(
+    ui: &mut Ui,
+    width: f32,
+    value: &mut u32,
+    family: DpiFamily,
+    markers: &[SliderMarker],
+) -> (bool, bool) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::click_and_drag());
     let pad = 12.0_f32;
     let x0 = rect.left() + pad;
@@ -39,7 +45,7 @@ pub fn dpi_slider(ui: &mut Ui, width: f32, value: &mut u32, markers: &[SliderMar
     if resp.dragged() || resp.is_pointer_button_down_on() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let t = ((pos.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
-            let new_val = t_to_dpi(t);
+            let new_val = t_to_dpi(t, family);
             if new_val != *value {
                 *value = new_val;
                 changed = true;
@@ -52,7 +58,7 @@ pub fn dpi_slider(ui: &mut Ui, width: f32, value: &mut u32, markers: &[SliderMar
     }
 
     let painter = ui.painter();
-    let knob_x = x0 + (x1 - x0) * dpi_to_t(*value);
+    let knob_x = x0 + (x1 - x0) * dpi_to_t(*value, family);
 
     /* Track and filled portion */
     painter.rect_filled(
@@ -70,14 +76,14 @@ pub fn dpi_slider(ui: &mut Ui, width: f32, value: &mut u32, markers: &[SliderMar
     let mut labels: Vec<(f32, String, bool)> = Vec::new();
     for m in markers {
         let v = if m.active { *value } else { m.value };
-        let mx = x0 + (x1 - x0) * dpi_to_t(v);
+        let mx = x0 + (x1 - x0) * dpi_to_t(v, family);
         painter.circle_filled(Pos2::new(mx, track_y), 4.5, m.color);
         painter.circle_stroke(Pos2::new(mx, track_y), 4.5, Stroke::new(1.0_f32, Color32::from_black_alpha(130)));
         labels.push((mx, v.to_string(), m.active));
     }
 
     /* Value labels: active first, then others that do not collide with an already drawn label */
-    labels.sort_by(|a, b| b.2.cmp(&a.2));
+    labels.sort_by_key(|a| std::cmp::Reverse(a.2));
     let mut drawn: Vec<f32> = Vec::new();
     for (mx, text, active) in labels {
         if drawn.iter().any(|dx| (dx - mx).abs() < 34.0) {
@@ -247,10 +253,9 @@ pub fn render_floating_color_picker(
     stage: u8,
     anchor_rect: egui::Rect,
     opened_this_frame: bool,
-    r: u8,
-    g: u8,
-    b: u8,
+    rgb: (u8, u8, u8),
 ) {
+    let (r, g, b) = rgb;
     let content_w = 244.0_f32;
     let popup_w = content_w + 28.0 + 2.0;
 
@@ -444,10 +449,12 @@ mod tests {
         let anchor = Rect::from_min_size(Pos2::new(960.0, 300.0), Vec2::splat(26.0));
 
         for _ in 0..2 {
-            let mut raw = egui::RawInput::default();
-            raw.screen_rect = Some(screen);
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
             let _ = ctx.run(raw, |ctx| {
-                render_floating_color_picker(ctx, &mut app, 1, anchor, true, 255, 160, 40);
+                render_floating_color_picker(ctx, &mut app, 1, anchor, true, (255, 160, 40));
             });
         }
 
@@ -460,7 +467,10 @@ mod tests {
     #[test]
     fn test_dpi_scale_roundtrip() {
         for v in [50_u32, 400, 800, 1600, 3200, 30000] {
-            assert_eq!(t_to_dpi(dpi_to_t(v)), v);
+            assert_eq!(t_to_dpi(dpi_to_t(v, DpiFamily::Step50), DpiFamily::Step50), v);
+        }
+        for v in [10_u32, 450, 800, 1620, 10000, 10050, 20000, 30000, 36000, 42000] {
+            assert_eq!(t_to_dpi(dpi_to_t(v, DpiFamily::Ultra), DpiFamily::Ultra), v);
         }
     }
 }

@@ -8,46 +8,49 @@ open-atk/
 ├── crates/
 │   ├── app/           # Native desktop graphical interface (egui/eframe)
 │   │   ├── src/
-│   │   │   ├── views/           # Modular view components (key change, macros, DPI, parameters, config, other)
+│   │   │   ├── views/           # Modular view components (key change, macros, DPI, performance, parameters, config, other)
 │   │   │   ├── device_selector  # Multi-device discovery & dropdown selector
-│   │   │   ├── icons.rs         # Embedded rasterized icons and brand badges
+│   │   │   ├── file_dialog.rs   # Non-blocking native OS open/save file pickers
+│   │   │   ├── icons.rs         # Pure vector geometry icons and brand badges
 │   │   │   ├── macro_player.rs  # Low-level OS hook & macro player execution
-│   │   │   ├── models.rs        # UI domain models & state definitions
-│   │   │   ├── preferences.rs   # Persistent user preferences (close to tray, autostart)
+│   │   │   ├── models.rs        # UI domain models & IPC message definitions
+│   │   │   ├── preferences.rs   # Persistent user preferences & OS startup integration
 │   │   │   ├── sidebar.rs       # Navigation sidebar & responsive status indicator
-│   │   │   ├── state.rs         # Global reactive application state
-│   │   │   ├── theme.rs         # Dark graphite UI theme & styling tokens
-│   │   │   ├── tray.rs          # System tray integration with Win32 message loop restore
+│   │   │   ├── single_instance  # Single-instance mutex (Windows) / Unix socket guard
+│   │   │   ├── state.rs         # Reactive application state & device command handlers
+│   │   │   ├── state_io.rs      # Macro auto-save & portable JSON profile/macro I/O
+│   │   │   ├── theme.rs         # Monochrome dark-grey palette & typography tokens
+│   │   │   ├── toast.rs         # Floating timed/undo toast notification overlay
+│   │   │   ├── tray.rs          # Smart system tray (ATK logo icon, live battery tooltip & quick-switch menu)
+│   │   │   ├── ui_kit.rs        # Shared widgets, glyphs, and headless layout harness
 │   │   │   └── worker.rs        # Non-blocking background worker thread for hardware I/O
 │   │   └── Cargo.toml
-│   ├── core/          # Domain models, event dispatching, and service coordination
 │   ├── device/        # Hardware device lifecycle, scanning, and connection management
 │   │   ├── src/
-│   │   │   ├── scanner.rs       # Multi-VID/PID discovery and connection mode resolution
-│   │   │   └── lib.rs           # AtkDevice handle, register read/write, high-level API
+│   │   │   ├── scanner.rs       # Multi-VID/PID discovery, capability detection & model labels
+│   │   │   └── lib.rs           # AtkDevice handle, EEPROM read/write verification, high-level API
 │   │   └── Cargo.toml
 │   ├── hid/           # Transport abstraction layer (hidapi wrapper, report read/write)
 │   ├── atk-protocol/  # Pure protocol layer: packets, commands, parser, and checksums
 │   │   ├── src/
 │   │   │   ├── battery.rs       # Battery parsing & voltage decoders
-│   │   │   ├── buttons.rs       # Button mapping constants & actions
+│   │   │   ├── buttons.rs       # HID keycodes, shortcut parser & extended slot codec
 │   │   │   ├── checksum.rs      # Modulo-256 (0x55) algorithm
 │   │   │   ├── commands.rs      # Outbound command builders
 │   │   │   ├── constants.rs     # Vendor IDs, Product IDs, Register addresses
-│   │   │   ├── dpi.rs           # DPI pack/unpack, bitfield decoders, stage configs
+│   │   │   ├── dpi.rs           # Step50 & PAW3950Ultra DPI pack/unpack decoders
 │   │   │   ├── packet.rs        # 17-byte wire packet structure
 │   │   │   ├── parser.rs        # Incoming packet parser & state machine
 │   │   │   ├── polling.rs       # Polling rate opcodes (125 Hz - 8000 Hz)
 │   │   │   └── response.rs      # Parsed device response variants
 │   │   └── Cargo.toml
-│   ├── macro-engine/  # Macro definitions, recording sequences, and playback models
-│   ├── profile/       # Profile configuration models, DPI stages, and sensor tuning
-│   ├── storage/       # Local configuration persistence (portable app profiles)
+│   ├── profile/       # Shared ExportedProfile JSON schema & button action codecs
 │   └── vxectl/        # High-performance CLI management utility
 │       ├── src/
 │       │   ├── cli.rs           # Clap CLI parser & command declarations
 │       │   ├── commands.rs      # Subcommand execution dispatchers
 │       │   ├── device.rs        # Model identification, short aliases, multi-device selection
+│       │   ├── probe.rs         # Read-only HID descriptor & protocol diagnostic probe
 │       │   ├── profile.rs       # Profile export/import (100% compatible with OpenATK GUI)
 │       │   ├── setup.rs         # Auto-installation of udev rules & shell auto-completions
 │       │   ├── status.rs        # Rich terminal status formatting & telemetry

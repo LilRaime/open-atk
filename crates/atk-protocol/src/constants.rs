@@ -39,4 +39,7 @@ pub const ADDR_STAGE_COLOR_BASE: u16 = 0x002C;
 pub const ADDR_DPI_LIGHT: u16 = 0x004C;
 pub const ADDR_ADVANCED: u16 = 0x00A9;
 pub const ADDR_SENSOR_MODE: u16 = 0x00B5;
+pub const ADDR_ANGLE: u16 = 0x00BD;
 pub const ADDR_BUTTON_BASE: u16 = 0x0060;
+pub const ADDR_EXTENDED_BUTTON_BASE: u16 = 0x0100;
+pub const EXTENDED_BUTTON_STRIDE: u16 = 0x0020;

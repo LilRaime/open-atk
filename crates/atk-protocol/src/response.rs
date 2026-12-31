@@ -28,6 +28,7 @@ pub enum Response {
         addr: u16,
         data: Vec<u8>,
     },
+    Profile(u8),
     Ack,
     Raw(Vec<u8>),
 }

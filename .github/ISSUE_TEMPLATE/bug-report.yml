@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in OpenATK GUI or vxectl CLI.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - open-atk (Desktop GUI)
+        - vxectl (CLI)
+        - Both
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: OpenATK / vxectl version
+      placeholder: e.g. v0.3.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Mouse model & connection mode
+      placeholder: e.g. VXE R1 Pro Max — 2.4 GHz 1K Dongle
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & steps to reproduce
+      description: Explain what happened, what you expected to happen, and how to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: probe_json
+    attributes:
+      label: "`vxectl probe --json` output (optional)"
+      description: Attach only if the issue is related to device detection, polling rate, DPI, or hardware telemetry.
+      render: json
+      placeholder: |
+        {
+          "vxectl_version": "0.3.0",
+          "devices": [...]
+        }
+    validations:
+      required: false

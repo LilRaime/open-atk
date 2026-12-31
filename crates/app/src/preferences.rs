@@ -4,15 +4,31 @@
 
 use crate::models::MouseColor;
 
+/* Returns the OS-appropriate application data directory for OpenATK config and profiles */
+pub fn app_data_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    let dir = std::env::var_os("APPDATA")
+        .map(|base| std::path::PathBuf::from(base).join("open-atk"))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+    #[cfg(not(target_os = "windows"))]
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })
+        .map(|base| base.join("open-atk"))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+    if !cfg!(test) {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    dir
+}
+
 /* Returns the OS-appropriate path for persistent user preferences (JSON) */
 fn get_prefs_path() -> std::path::PathBuf {
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let dir = std::path::PathBuf::from(appdata).join("open-atk");
-        let _ = std::fs::create_dir_all(&dir);
-        dir.join("preferences.json")
-    } else {
-        std::path::PathBuf::from("open_atk_preferences.json")
-    }
+    app_data_dir().join("preferences.json")
 }
 
 fn default_true() -> bool {

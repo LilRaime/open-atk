@@ -18,47 +18,129 @@ const LIST_COL_W: f32 = 236.0;
 const COL_GAP: f32 = 18.0;
 
 pub fn render_macro_view(ui: &mut Ui, app: &mut AtkControlApp) {
-    /* 1. Handle keyboard key recording if active */
+    /* 1. Handle real-time keyboard, modifier, and mouse sequence recording */
+    let mut macros_dirty = false;
     if app.recording_key_mode {
-        let mut recorded_key = None;
-        let mut cancelled = false;
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
 
-        ui.input(|i| {
-            for event in &i.events {
-                match event {
-                    eframe::egui::Event::Key { key, pressed: true, .. } => {
-                        if *key == eframe::egui::Key::Escape {
-                            cancelled = true;
-                        } else {
-                            recorded_key = Some(format_egui_key(*key));
-                        }
+        let mut stop_recording = false;
+        let mut new_steps: Vec<MacroStep> = Vec::new();
+        let stop_rect = app.recording_stop_rect;
+
+        let push_delay = |last: &mut Option<std::time::Instant>, steps: &mut Vec<MacroStep>| {
+            let now = std::time::Instant::now();
+            if let Some(prev) = *last {
+                let ms = prev.elapsed().as_millis() as u32;
+                if ms >= 5 {
+                    steps.push(MacroStep::DelayMs(ms.min(5000)));
+                }
+            }
+            *last = Some(now);
+        };
+
+        let events = ui.input(|i| i.events.clone());
+        let cur_mods = ui.input(|i| i.modifiers);
+        let prev_mods = app.recording_prev_mods;
+
+        for (label, prev_on, cur_on) in [
+            ("Ctrl", prev_mods.ctrl, cur_mods.ctrl),
+            ("Shift", prev_mods.shift, cur_mods.shift),
+            ("Alt", prev_mods.alt, cur_mods.alt),
+        ] {
+            if cur_on != prev_on {
+                push_delay(&mut app.recording_last_event, &mut new_steps);
+                if cur_on {
+                    app.recording_held_keys.insert(label.to_string());
+                    new_steps.push(MacroStep::KeyDown(label.to_string()));
+                } else {
+                    app.recording_held_keys.remove(label);
+                    new_steps.push(MacroStep::KeyUp(label.to_string()));
+                }
+            }
+        }
+        app.recording_prev_mods = cur_mods;
+
+        for event in events {
+            match event {
+                eframe::egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    ..
+                } => {
+                    if key == eframe::egui::Key::Escape && pressed {
+                        stop_recording = true;
                         break;
                     }
-                    eframe::egui::Event::Text(t) => {
-                        let text = t.trim();
-                        if !text.is_empty() {
-                            recorded_key = Some(text.to_uppercase());
-                            break;
+                    if repeat {
+                        continue;
+                    }
+                    let key_name = format_egui_key(key);
+                    if pressed {
+                        if app.recording_held_keys.insert(key_name.clone()) {
+                            push_delay(&mut app.recording_last_event, &mut new_steps);
+                            new_steps.push(MacroStep::KeyDown(key_name));
+                        }
+                    } else if app.recording_held_keys.remove(&key_name) {
+                        push_delay(&mut app.recording_last_event, &mut new_steps);
+                        new_steps.push(MacroStep::KeyUp(key_name));
+                    }
+                }
+                eframe::egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    ..
+                } => {
+                    if stop_rect.is_some_and(|r| r.contains(pos)) {
+                        continue;
+                    }
+                    let btn_name = match button {
+                        eframe::egui::PointerButton::Primary => Some("Left"),
+                        eframe::egui::PointerButton::Secondary => Some("Right"),
+                        eframe::egui::PointerButton::Middle => Some("Middle"),
+                        _ => None,
+                    };
+                    if let Some(name) = btn_name {
+                        push_delay(&mut app.recording_last_event, &mut new_steps);
+                        if pressed {
+                            new_steps.push(MacroStep::MouseDown(name.to_string()));
+                        } else {
+                            new_steps.push(MacroStep::MouseUp(name.to_string()));
                         }
                     }
-                    _ => {}
                 }
+                _ => {}
             }
-        });
+        }
 
-        if cancelled {
-            app.recording_key_mode = false;
-            app.set_info("Key recording cancelled");
-        } else if let Some(key_name) = recorded_key {
+        if !new_steps.is_empty() {
             if let Some(sel_idx) = app.selected_macro_idx {
                 if let Some(m) = app.macros.get_mut(sel_idx) {
-                    m.steps.push(MacroStep::KeyDown(key_name.clone()));
-                    m.steps.push(MacroStep::DelayMs(20));
-                    m.steps.push(MacroStep::KeyUp(key_name.clone()));
+                    m.steps.extend(new_steps);
+                    macros_dirty = true;
+                }
+            }
+        }
+
+        if stop_recording {
+            let held: Vec<String> = app.recording_held_keys.drain().collect();
+            let mut total_steps = 0usize;
+            if let Some(sel_idx) = app.selected_macro_idx {
+                if let Some(m) = app.macros.get_mut(sel_idx) {
+                    for k in held {
+                        m.steps.push(MacroStep::KeyUp(k));
+                    }
+                    total_steps = m.steps.len();
                 }
             }
             app.recording_key_mode = false;
-            app.set_status(format!("Recorded Key: {}", key_name), false);
+            app.recording_last_event = None;
+            app.recording_prev_mods = eframe::egui::Modifiers::NONE;
+            app.recording_stop_rect = None;
+            macros_dirty = true;
+            app.set_info(format!("Recording stopped ({total_steps} steps)"));
         }
     }
 
@@ -73,9 +155,12 @@ pub fn render_macro_view(ui: &mut Ui, app: &mut AtkControlApp) {
 
     /* Narrow windows: stack the macro list above the editor instead of squeezing both */
     if total_w < 680.0 {
-        render_macro_list(ui, app, total_w);
+        macros_dirty |= render_macro_list(ui, app, total_w);
         ui.add_space(14.0);
-        render_macro_editor(ui, app);
+        macros_dirty |= render_macro_editor(ui, app);
+        if macros_dirty {
+            app.sync_and_save_macros();
+        }
         return;
     }
 
@@ -85,13 +170,17 @@ pub fn render_macro_view(ui: &mut Ui, app: &mut AtkControlApp) {
         ui.spacing_mut().item_spacing = Vec2::new(COL_GAP, 0.0);
         ui.allocate_ui_with_layout(Vec2::new(LIST_COL_W, 0.0), Layout::top_down(Align::LEFT), |ui| {
             ui.set_width(LIST_COL_W);
-            render_macro_list(ui, app, LIST_COL_W);
+            macros_dirty |= render_macro_list(ui, app, LIST_COL_W);
         });
         ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
             ui.set_width(right_w);
-            render_macro_editor(ui, app);
+            macros_dirty |= render_macro_editor(ui, app);
         });
     });
+
+    if macros_dirty {
+        app.sync_and_save_macros();
+    }
 }
 
 fn trigger_label(mode: MacroTriggerMode) -> &'static str {
@@ -103,7 +192,8 @@ fn trigger_label(mode: MacroTriggerMode) -> &'static str {
 }
 
 /* Left column: "+ New macro", macro cards, and JSON import/export */
-fn render_macro_list(ui: &mut Ui, app: &mut AtkControlApp, width: f32) {
+fn render_macro_list(ui: &mut Ui, app: &mut AtkControlApp, width: f32) -> bool {
+    let mut dirty = false;
     ui.spacing_mut().item_spacing.y = 8.0;
 
     if button_ex(ui, "New macro", ButtonKind::Primary, true, Some(width), Some(Glyph::Plus)).clicked() {
@@ -122,6 +212,7 @@ fn render_macro_list(ui: &mut Ui, app: &mut AtkControlApp, width: f32) {
         });
         app.selected_macro_idx = Some(app.macros.len() - 1);
         app.set_status("Created new macro", false);
+        dirty = true;
     }
 
     let mut delete_idx = None;
@@ -189,7 +280,11 @@ fn render_macro_list(ui: &mut Ui, app: &mut AtkControlApp, width: f32) {
                 Some(idx.min(app.macros.len() - 1))
             };
             app.recording_key_mode = false;
+            app.recording_last_event = None;
+            app.recording_held_keys.clear();
+            app.recording_stop_rect = None;
             app.set_status("Macro deleted", false);
+            dirty = true;
         }
     }
 
@@ -198,12 +293,13 @@ fn render_macro_list(ui: &mut Ui, app: &mut AtkControlApp, width: f32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
         if button_ex(ui, "Export JSON", ButtonKind::Ghost, true, Some(half), None).clicked() {
-            app.export_macros_to_disk();
+            app.open_export_macros_dialog();
         }
         if button_ex(ui, "Import JSON", ButtonKind::Ghost, true, Some(half), None).clicked() {
-            app.import_macros_from_disk();
+            app.open_import_macros_dialog();
         }
     });
+    dirty
 }
 
 /* Badge label, detail text, background fill, and foreground color for each step kind */
@@ -229,8 +325,9 @@ enum StepAction {
     Remove,
 }
 
-/* One sequence row: index, kind badge, detail, and reorder / remove controls */
-fn render_step_row(ui: &mut Ui, idx: usize, total: usize, step: &MacroStep, width: f32) -> Option<StepAction> {
+/* One sequence row: index, kind badge, detail (inline editable for WAIT), and reorder / remove controls */
+fn render_step_row(ui: &mut Ui, idx: usize, total: usize, step: &mut MacroStep, width: f32) -> (Option<StepAction>, bool) {
+    let mut edited = false;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 42.0), Sense::hover());
     ui.painter().rect(
         rect,
@@ -255,13 +352,33 @@ fn render_step_row(ui: &mut Ui, idx: usize, total: usize, step: &MacroStep, widt
     );
     badge_tinted(ui.painter(), badge_rect, kind, badge_bg, badge_fg);
 
-    ui.painter().text(
-        Pos2::new(badge_rect.right() + 14.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        detail,
-        FontId::proportional(13.5),
-        COLOR_TEXT_PRIMARY,
-    );
+    if let MacroStep::DelayMs(ms) = step {
+        let edit_rect = Rect::from_min_size(
+            Pos2::new(badge_rect.right() + 12.0, rect.center().y - 13.0),
+            Vec2::new(86.0, 26.0),
+        );
+        ui.allocate_new_ui(eframe::egui::UiBuilder::new().max_rect(edit_rect), |child_ui| {
+            crate::ui_kit::with_input_style(child_ui, |ui| {
+                let resp = ui.add_sized(
+                    Vec2::new(86.0, 26.0),
+                    eframe::egui::DragValue::new(ms)
+                        .range(1..=5000)
+                        .suffix(" ms"),
+                );
+                if resp.changed() {
+                    edited = true;
+                }
+            });
+        });
+    } else {
+        ui.painter().text(
+            Pos2::new(badge_rect.right() + 14.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            detail,
+            FontId::proportional(13.5),
+            COLOR_TEXT_PRIMARY,
+        );
+    }
 
     /* Controls: [up] [down] [trash] with fixed slots so rows stay aligned */
     let mut action = None;
@@ -317,11 +434,12 @@ fn render_step_row(ui: &mut Ui, idx: usize, total: usize, step: &MacroStep, widt
     if trash.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    action
+    (action, edited)
 }
 
 /* Right column: name, trigger mode, sequence and the add-step toolbox */
-fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
+fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) -> bool {
+    let mut dirty = false;
     let sel_idx = match app.selected_macro_idx {
         Some(i) if i < app.macros.len() => i,
         _ => {
@@ -332,7 +450,7 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
                         .color(COLOR_TEXT_MUTED),
                 );
             });
-            return;
+            return false;
         }
     };
 
@@ -343,18 +461,21 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
         /* Name */
         section_label(ui, "Macro name");
         ui.add_space(4.0);
-        text_input(ui, &mut m.name, "Macro name", w);
+        if text_input(ui, &mut m.name, "Macro name", w).changed() {
+            dirty = true;
+        }
         ui.add_space(16.0);
 
         /* Trigger mode + repeat count */
-        let repeat_block = |ui: &mut Ui, m: &mut MacroItem| {
+        let mut repeat_changed = false;
+        let mut repeat_block = |ui: &mut Ui, m: &mut MacroItem| {
             section_label(ui, "Repeat count");
             ui.add_space(4.0);
             ui.add_enabled_ui(m.trigger_mode == MacroTriggerMode::Once, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
-                    slim_slider_u32(ui, 110.0, &mut m.repeat_count, 1, 50);
-                    value_box(ui, &mut m.repeat_count, 1, 50, 52.0);
+                    repeat_changed |= slim_slider_u32(ui, 110.0, &mut m.repeat_count, 1, 50);
+                    repeat_changed |= value_box(ui, &mut m.repeat_count, 1, 50, 52.0);
                 });
             });
         };
@@ -371,7 +492,9 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
                 ui.vertical(|ui| {
                     section_label(ui, "Trigger mode");
                     ui.add_space(4.0);
-                    segmented(ui, "macro_trigger", &trigger_options, &mut m.trigger_mode);
+                    if segmented(ui, "macro_trigger", &trigger_options, &mut m.trigger_mode) {
+                        dirty = true;
+                    }
                 });
                 ui.vertical(|ui| {
                     repeat_block(ui, m);
@@ -380,10 +503,13 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
         } else {
             section_label(ui, "Trigger mode");
             ui.add_space(4.0);
-            segmented(ui, "macro_trigger", &trigger_options, &mut m.trigger_mode);
+            if segmented(ui, "macro_trigger", &trigger_options, &mut m.trigger_mode) {
+                dirty = true;
+            }
             ui.add_space(12.0);
             repeat_block(ui, m);
         }
+        dirty |= repeat_changed;
 
         ui.add_space(18.0);
 
@@ -421,8 +547,10 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
         let total_steps = m.steps.len();
         let mut pending: Option<(usize, StepAction)> = None;
         ui.spacing_mut().item_spacing.y = 6.0;
-        for (i, step) in m.steps.iter().enumerate() {
-            if let Some(a) = render_step_row(ui, i, total_steps, step, w) {
+        for (i, step) in m.steps.iter_mut().enumerate() {
+            let (act, edited) = render_step_row(ui, i, total_steps, step, w);
+            dirty |= edited;
+            if let Some(a) = act {
                 pending = Some((i, a));
             }
         }
@@ -435,9 +563,11 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
                 StepAction::Down if i + 1 < m.steps.len() => m.steps.swap(i, i + 1),
                 _ => {}
             }
+            dirty = true;
         }
         if clear_all {
             m.steps.clear();
+            dirty = true;
         }
 
         ui.add_space(12.0);
@@ -456,17 +586,36 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
         let mut key_to_add: Option<String> = None;
         let mut key_down_only: Option<String> = None;
         let mut key_up_only: Option<String> = None;
+        let step_count_now = m.steps.len();
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
             if app.recording_key_mode {
-                if button_ex(ui, "Press any key…", ButtonKind::Accent, true, Some(record_w), Some(Glyph::Dot)).clicked() {
+                let stop_btn = button_ex(ui, "Stop recording", ButtonKind::Danger, true, Some(record_w), Some(Glyph::Dot));
+                app.recording_stop_rect = Some(stop_btn.rect);
+                if stop_btn.clicked() {
+                    let held: Vec<String> = app.recording_held_keys.drain().collect();
+                    for k in held {
+                        m.steps.push(MacroStep::KeyUp(k));
+                    }
                     app.recording_key_mode = false;
+                    app.recording_last_event = None;
+                    app.recording_prev_mods = eframe::egui::Modifiers::NONE;
+                    app.recording_stop_rect = None;
+                    dirty = true;
                 }
-                ui.label(RichText::new("Esc to cancel").size(12.0).color(COLOR_TEXT_MUTED));
+                ui.label(
+                    RichText::new(format!("Recording · {step_count_now} steps · Esc to stop"))
+                        .size(12.0)
+                        .color(COLOR_TEXT_MUTED),
+                );
             } else {
-                if button_ex(ui, "Record physical key", ButtonKind::Accent, true, Some(record_w), Some(Glyph::Dot)).clicked() {
+                app.recording_stop_rect = None;
+                if button_ex(ui, "Record sequence", ButtonKind::Accent, true, Some(record_w), Some(Glyph::Dot)).clicked() {
                     app.recording_key_mode = true;
+                    app.recording_last_event = None;
+                    app.recording_held_keys.clear();
+                    app.recording_prev_mods = ui.input(|i| i.modifiers);
                 }
                 text_input(ui, &mut app.new_macro_key_input, "Type a key: G, F1, Space, Enter…", input_w);
                 let has_key = !app.new_macro_key_input.trim().is_empty();
@@ -494,12 +643,15 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
             m.steps.push(MacroStep::KeyDown(k.clone()));
             m.steps.push(MacroStep::DelayMs(20));
             m.steps.push(MacroStep::KeyUp(k));
+            dirty = true;
         }
         if let Some(k) = key_down_only {
             m.steps.push(MacroStep::KeyDown(k));
+            dirty = true;
         }
         if let Some(k) = key_up_only {
             m.steps.push(MacroStep::KeyUp(k));
+            dirty = true;
         }
 
         /* Quick keys */
@@ -515,6 +667,7 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
                     m.steps.push(MacroStep::KeyDown(k.to_string()));
                     m.steps.push(MacroStep::DelayMs(20));
                     m.steps.push(MacroStep::KeyUp(k.to_string()));
+                    dirty = true;
                 }
             }
         });
@@ -529,6 +682,7 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
                     m.steps.push(MacroStep::MouseDown(button_name.to_string()));
                     m.steps.push(MacroStep::DelayMs(20));
                     m.steps.push(MacroStep::MouseUp(button_name.to_string()));
+                    dirty = true;
                 }
             }
         });
@@ -541,10 +695,12 @@ fn render_macro_editor(ui: &mut Ui, app: &mut AtkControlApp) {
             for ms in [15_u32, 30, 50, 100, 250] {
                 if chip(ui, &format!("+ {} ms", ms), false, true).clicked() {
                     m.steps.push(MacroStep::DelayMs(ms));
+                    dirty = true;
                 }
             }
         });
     });
+    dirty
 }
 
 fn format_egui_key(key: eframe::egui::Key) -> String {

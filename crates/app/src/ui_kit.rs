@@ -632,8 +632,10 @@ pub mod test_support {
 
         /* Two frames so width-dependent state settles */
         for _ in 0..2 {
-            let mut raw = egui::RawInput::default();
-            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height)));
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))),
+                ..Default::default()
+            };
             let _ = ctx.run(raw, |ctx| {
                 egui::SidePanel::left("test_sidebar").exact_width(250.0).show(ctx, |_| {});
                 egui::CentralPanel::default()

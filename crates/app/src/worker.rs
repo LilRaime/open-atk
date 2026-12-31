@@ -7,7 +7,7 @@ use atk_device::{AtkDevice, ConnectionMode, DeviceScanner};
 use atk_hid::{HidDeviceInfo, HidManager};
 use atk_protocol::{
     constants::{ADDR_ADVANCED, ADDR_DPI_BASE, ADDR_LIFT_OFF, ADDR_SENSOR_MODE, ADDR_SYSTEM},
-    decode_dpi_axis, PollingRate,
+    decode_dpi_axis_for, PollingRate,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -57,7 +57,7 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
     let mut debounce_ms = 4;
     let mut motion_sync = true;
     let mut ripple_control = false;
-    let mut button_mappings = Vec::new();
+    let mut button_mappings: Vec<String> = Vec::new();
 
     if let Ok(id) = dev.query_identity() {
         cid = id.cid;
@@ -70,15 +70,10 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
     if let Ok(fw) = dev.query_firmware() {
         firmware = format!("v{fw}");
         /* Firmware v3.xx disambiguation: Nordic MCUs (R1 Pro/Max) run v1.xx, Compx MCUs (R1 SE/SE+) run v3.xx */
-        let name_upper = model_name.to_uppercase();
-        let is_generic_or_wrong = name_upper.contains("GAMING MOUSE")
-            || name_upper.contains("PRO MAX")
-            || name_upper.contains("DONGLE")
-            || name_upper.contains("RECEIVER");
-        if (fw.starts_with("3.") || firmware.starts_with("v3.")) && is_generic_or_wrong {
-            model_name = "VXE R1SE+".to_string();
-        }
+        model_name = DeviceScanner::disambiguate_model_name(&model_name, &firmware);
     }
+    let dpi_family = DeviceScanner::dpi_family_for_model(cid, mid, &model_name);
+    let supports_lod_07mm = DeviceScanner::supports_lod_07mm(cid, mid, &model_name);
     if let Ok((bat, mv)) = dev.query_battery() {
         battery_pct = bat.percentage;
         is_charging = bat.is_charging || dev.mode() == atk_device::ConnectionMode::Wired;
@@ -89,16 +84,7 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
     }
     if let Ok(system) = dev.read_register(ADDR_SYSTEM, 6) {
         if system.len() >= 6 {
-            polling_rate = match system[0] {
-                0x08 => 125,
-                0x04 => 250,
-                0x02 => 500,
-                0x01 => 1000,
-                0x10 => 2000,
-                0x20 => 4000,
-                0x40 => 8000,
-                _ => 1000,
-            };
+            polling_rate = PollingRate::from_code(system[0]).map_or(1000, PollingRate::to_hz);
             stage_count = system[2];
             active_stage = system[4];
 
@@ -110,8 +96,8 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
                         let xb = data[0];
                         let yb = data[1];
                         let mode = data[2];
-                        let x = decode_dpi_axis(xb, mode & 0x0F);
-                        let y = decode_dpi_axis(yb, (mode >> 4) & 0x0F);
+                        let x = decode_dpi_axis_for(xb, mode & 0x0F, dpi_family);
+                        let y = decode_dpi_axis_for(yb, (mode >> 4) & 0x0F, dpi_family);
                         stages.push((x, y));
                     }
                 }
@@ -142,17 +128,7 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
                 motion_sync = adv[2] != 0;
             }
             if adv[4].wrapping_add(adv[5]) == 0x55 && adv[4] > 0 {
-                let sleep_units = adv[4];
-                sleep_time_idx = match sleep_units {
-                    0..=4 => 0,
-                    5..=9 => 1,
-                    10..=15 => 2,
-                    16..=24 => 3,
-                    25..=90 => 4,
-                    91..=135 => 5,
-                    136..=165 => 6,
-                    _ => 7,
-                };
+                sleep_time_idx = atk_device::sleep_units_to_index(adv[4]);
             }
             if adv[6].wrapping_add(adv[7]) == 0x55 {
                 straight_line_correction = adv[6] != 0;
@@ -172,9 +148,21 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
         dpi_light_brightness = bright;
         dpi_light_speed = speed;
     }
-    if let Ok(mappings) = dev.read_button_mappings() {
-        button_mappings = mappings;
+    if let Ok(mappings) = dev.read_button_actions() {
+        for (kc, v1, v2, ext) in mappings {
+            let label = if let Some(ext_action) = ext {
+                atk_profile::format_extended_button_action(ext_action)
+            } else {
+                atk_profile::decode_button_action(kc, v1, v2)
+            };
+            button_mappings.push(label);
+        }
     }
+    let active_profile = dev.get_profile().ok();
+    let (supports_angle, angle_degrees, angle_enabled) = match dev.get_sensor_angle() {
+        Ok((deg, en)) => (true, deg, en),
+        Err(_) => (false, 0, false),
+    };
     let stage_colors = dev.read_stage_colors(stage_count).unwrap_or_else(|_| {
         vec![
             (155, 93, 229),
@@ -212,6 +200,12 @@ pub fn read_device_full(dev: &AtkDevice) -> DeviceUpdate {
         dpi_light_brightness,
         dpi_light_speed,
         button_mappings,
+        active_profile,
+        supports_angle,
+        angle_enabled,
+        angle_degrees,
+        supports_lod_07mm,
+        dpi_family,
     }
 }
 
@@ -220,10 +214,9 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
     std::thread::spawn(move || {
         struct WakingSender(Sender<DeviceUpdate>);
         impl WakingSender {
-            fn send(&self, update: DeviceUpdate) -> Result<(), std::sync::mpsc::SendError<DeviceUpdate>> {
-                let res = self.0.send(update);
+            fn send(&self, update: DeviceUpdate) {
+                let _ = self.0.send(update);
                 wake_ui();
-                res
             }
         }
         let update_tx = WakingSender(update_tx);
@@ -346,14 +339,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                 name = q_name.to_uppercase();
                             }
                         }
-                        let name_upper = name.to_uppercase();
-                        let is_generic_or_wrong = name_upper.contains("GAMING MOUSE")
-                            || name_upper.contains("PRO MAX")
-                            || name_upper.contains("DONGLE")
-                            || name_upper.contains("RECEIVER");
-                        if (fw_ver.starts_with("3.") || fw_ver.starts_with("v3.")) && is_generic_or_wrong {
-                            name = "VXE R1SE+".to_string();
-                        }
+                        name = DeviceScanner::disambiguate_model_name(&name, &fw_ver);
                         if let Ok((bat, _mv)) = dev.query_battery() {
                             bat_pct = bat.percentage;
                             is_chg = bat.is_charging || target.mode == ConnectionMode::Wired;
@@ -413,12 +399,12 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                             cached_chg = bat.is_charging || mode == ConnectionMode::Wired;
                             cached_volt = mv;
                         }
-                        let _ = update_tx.send(DeviceUpdate::DeviceList {
+                        update_tx.send(DeviceUpdate::DeviceList {
                             entries,
                             active_id: Some(active_path.clone()),
                         });
                         if cached_bat > 0 {
-                            let _ = update_tx.send(DeviceUpdate::Status {
+                            update_tx.send(DeviceUpdate::Status {
                                 device_id: active_path.clone(),
                                 battery_pct: cached_bat,
                                 is_charging: cached_chg,
@@ -445,27 +431,27 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                 cached_volt = *voltage_mv;
                             }
                         }
-                        let _ = update_tx.send(full);
+                        update_tx.send(full);
                         active_dev = Some(dev);
                         was_connected = true;
                     } else {
-                        let _ = update_tx.send(DeviceUpdate::DeviceList {
+                        update_tx.send(DeviceUpdate::DeviceList {
                             entries,
                             active_id: None,
                         });
                     }
                 } else {
-                    let _ = update_tx.send(DeviceUpdate::DeviceList {
+                    update_tx.send(DeviceUpdate::DeviceList {
                         entries,
                         active_id: None,
                     });
                 }
             } else {
-                let _ = update_tx.send(DeviceUpdate::Disconnected);
+                update_tx.send(DeviceUpdate::Disconnected);
                 was_connected = false;
             }
         } else {
-            let _ = update_tx.send(DeviceUpdate::Disconnected);
+            update_tx.send(DeviceUpdate::Disconnected);
             was_connected = false;
         }
 
@@ -490,7 +476,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                     }
                                 }
                                 let active_id = if active_path.is_empty() { None } else { Some(active_path.clone()) };
-                                let _ = update_tx.send(DeviceUpdate::DeviceList { entries, active_id });
+                                update_tx.send(DeviceUpdate::DeviceList { entries, active_id });
                             }
                         }
                     }
@@ -498,7 +484,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                     let dev = match &active_dev {
                         Some(d) => d,
                         None => {
-                            let _ = update_tx.send(DeviceUpdate::Toast("No device connected".into(), true));
+                            update_tx.send(DeviceUpdate::Toast("No device connected".into(), true));
                             continue;
                         }
                     };
@@ -512,7 +498,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                 if sys.len() >= 6 {
                                     cached_stage = sys[4];
                                     cached_count = sys[2];
-                                    let _ = update_tx.send(DeviceUpdate::Status {
+                                    update_tx.send(DeviceUpdate::Status {
                                         device_id: active_path.clone(),
                                         battery_pct: cached_bat,
                                         is_charging: cached_chg,
@@ -524,7 +510,9 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                             }
                             res
                         }
-                        DeviceAction::SetStageDpi { stage, x, y } => dev.set_stage_dpi(stage, x, y),
+                        DeviceAction::SetStageDpi { stage, x, y, family } => {
+                            dev.set_stage_dpi_for(stage, x, y, family)
+                        }
                         DeviceAction::SetStageColor { stage, r, g, b } => dev.set_stage_color(stage, r, g, b),
                         DeviceAction::SetStageCount(count) => dev.set_stage_count(count),
                         DeviceAction::SetPolling(hz) => {
@@ -545,6 +533,29 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                         DeviceAction::SetButton { btn_idx, key_class, val1, val2 } => {
                             dev.set_button_mapping(btn_idx, key_class, val1, val2)
                         }
+                        DeviceAction::SetButtonExtended { btn_idx, action } => {
+                            dev.set_button_extended(btn_idx, action)
+                        }
+                        DeviceAction::SetProfile(profile_idx) => {
+                            let res = dev.set_profile(profile_idx);
+                            if res.is_ok() {
+                                update_tx.send(read_device_full(dev));
+                            }
+                            res
+                        }
+                        DeviceAction::FlushProfile => {
+                            let res = dev.flush_profile_to_flash();
+                            if res.is_ok() {
+                                update_tx.send(DeviceUpdate::Toast(
+                                    "Profile saved to flash memory".into(),
+                                    false,
+                                ));
+                            }
+                            res
+                        }
+                        DeviceAction::SetSensorAngle { degrees, enabled } => {
+                            dev.set_sensor_angle(degrees, enabled)
+                        }
                         DeviceAction::CommitProfile => dev.commit_profile(),
                         DeviceAction::RestoreDefaults => {
                             let defaults = [
@@ -559,7 +570,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                 let _ = dev.set_button_mapping(idx, kc, v1, v2);
                             }
                             let full = read_device_full(dev);
-                            let _ = update_tx.send(full);
+                            update_tx.send(full);
                             Ok(())
                         }
                         DeviceAction::FactoryReset => {
@@ -606,7 +617,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
 
                             let _ = dev.commit_profile();
                             let full = read_device_full(dev);
-                            let _ = update_tx.send(full);
+                            update_tx.send(full);
                             Ok(())
                         }
                         DeviceAction::RefreshHardware => {
@@ -617,8 +628,8 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                     active_path.clear();
                                     preferred_device_id = None;
                                     was_connected = false;
-                                    let _ = update_tx.send(DeviceUpdate::Disconnected);
-                                    let _ = update_tx.send(DeviceUpdate::Toast("No ATK devices found".into(), true));
+                                    update_tx.send(DeviceUpdate::Disconnected);
+                                    update_tx.send(DeviceUpdate::Toast("No ATK devices found".into(), true));
                                 } else {
                                     if !entries.iter().any(|e| e.id == active_path) {
                                         active_dev = None;
@@ -633,11 +644,11 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                         }
                                     }
                                     let active_id = if active_path.is_empty() { None } else { Some(active_path.clone()) };
-                                    let _ = update_tx.send(DeviceUpdate::DeviceList { entries, active_id });
+                                    update_tx.send(DeviceUpdate::DeviceList { entries, active_id });
                                     if let Some(dev) = &active_dev {
                                         let full = read_device_full(dev);
-                                        let _ = update_tx.send(full);
-                                        let _ = update_tx.send(DeviceUpdate::Toast("Device refreshed".into(), false));
+                                        update_tx.send(full);
+                                        update_tx.send(DeviceUpdate::Toast("Device refreshed".into(), false));
                                     }
                                 }
                             }
@@ -683,7 +694,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                                     cached_volt = *voltage_mv;
                                                 }
                                             }
-                                            let _ = update_tx.send(full);
+                                            update_tx.send(full);
                                             active_dev = Some(d);
                                             was_connected = true;
                                             break;
@@ -697,13 +708,13 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
 
                     if let Err(e) = result {
                         tracing::warn!("Device action error: {e}");
-                        let _ = update_tx.send(DeviceUpdate::Toast(
+                        update_tx.send(DeviceUpdate::Toast(
                             format!("Failed to apply setting: {e}"),
                             true,
                         ));
                         if let Some(d) = &active_dev {
                             let full = read_device_full(d);
-                            let _ = update_tx.send(full);
+                            update_tx.send(full);
                         }
                     }
                 }
@@ -730,7 +741,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                 cached_chg = *is_charging;
                                 cached_volt = *voltage_mv;
                             }
-                            let _ = update_tx.send(full);
+                            update_tx.send(full);
                         } else if !is_focused {
                             was_focused = false;
                         }
@@ -748,7 +759,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                         if current_stage != cached_stage || current_count != cached_count {
                                             cached_stage = current_stage;
                                             cached_count = current_count;
-                                            let _ = update_tx.send(DeviceUpdate::Status {
+                                            update_tx.send(DeviceUpdate::Status {
                                                 device_id: active_path.clone(),
                                                 battery_pct: cached_bat,
                                                 is_charging: cached_chg,
@@ -779,12 +790,12 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                             }
                                             let (entries, primary) = scan_connected_devices(mgr, preferred_device_id.as_deref(), &active_path, None);
                                             if entries.is_empty() {
-                                                let _ = update_tx.send(DeviceUpdate::Disconnected);
+                                                update_tx.send(DeviceUpdate::Disconnected);
                                                 was_connected = false;
                                             } else if let Some((info, mode)) = primary {
                                                 if let Ok(dev) = AtkDevice::open_with_info(mgr, info.clone(), mode) {
                                                     active_path = info.path;
-                                                    let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                                    update_tx.send(DeviceUpdate::DeviceList {
                                                         entries,
                                                         active_id: Some(active_path.clone()),
                                                     });
@@ -806,23 +817,23 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                                             cached_volt = *voltage_mv;
                                                         }
                                                     }
-                                                    let _ = update_tx.send(full);
+                                                    update_tx.send(full);
                                                     active_dev = Some(dev);
                                                     was_connected = true;
                                                 } else {
-                                                    let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                                    update_tx.send(DeviceUpdate::DeviceList {
                                                         entries,
                                                         active_id: None,
                                                     });
                                                 }
                                             } else {
-                                                let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                                update_tx.send(DeviceUpdate::DeviceList {
                                                     entries,
                                                     active_id: None,
                                                 });
                                             }
                                         } else {
-                                            let _ = update_tx.send(DeviceUpdate::Disconnected);
+                                            update_tx.send(DeviceUpdate::Disconnected);
                                             was_connected = false;
                                         }
                                     }
@@ -843,7 +854,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                     cached_bat = bat.percentage;
                                     cached_chg = bat.is_charging;
                                     cached_volt = mv;
-                                    let _ = update_tx.send(DeviceUpdate::Status {
+                                    update_tx.send(DeviceUpdate::Status {
                                         device_id: active_path.clone(),
                                         battery_pct: cached_bat,
                                         is_charging: cached_chg,
@@ -901,7 +912,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                     if let Some((info, mode)) = primary {
                                         if let Ok(dev) = AtkDevice::open_with_info(mgr, info.clone(), mode) {
                                             active_path = info.path;
-                                            let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                            update_tx.send(DeviceUpdate::DeviceList {
                                                 entries,
                                                 active_id: Some(active_path.clone()),
                                             });
@@ -923,17 +934,17 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                                     cached_volt = *voltage_mv;
                                                 }
                                             }
-                                            let _ = update_tx.send(full);
+                                            update_tx.send(full);
                                             active_dev = Some(dev);
                                             was_connected = true;
                                         } else {
-                                            let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                            update_tx.send(DeviceUpdate::DeviceList {
                                                 entries,
                                                 active_id: None,
                                             });
                                         }
                                     } else {
-                                        let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                        update_tx.send(DeviceUpdate::DeviceList {
                                             entries,
                                             active_id: None,
                                         });
@@ -946,7 +957,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                     if entries.is_empty() {
                                         active_dev = None;
                                         active_path.clear();
-                                        let _ = update_tx.send(DeviceUpdate::Disconnected);
+                                        update_tx.send(DeviceUpdate::Disconnected);
                                         was_connected = false;
                                     } else if !entries.iter().any(|e| e.id == active_path) {
                                         /* Previously active device disappeared or was suppressed as an idle dongle */
@@ -956,7 +967,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                         if let Some((info, mode)) = primary {
                                             if let Ok(dev) = AtkDevice::open_with_info(mgr, info.clone(), mode) {
                                                 active_path = info.path;
-                                                let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                                update_tx.send(DeviceUpdate::DeviceList {
                                                     entries,
                                                     active_id: Some(active_path.clone()),
                                                 });
@@ -978,23 +989,23 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                                         cached_volt = *voltage_mv;
                                                     }
                                                 }
-                                                let _ = update_tx.send(full);
+                                                update_tx.send(full);
                                                 active_dev = Some(dev);
                                                 was_connected = true;
                                             } else {
-                                                let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                                update_tx.send(DeviceUpdate::DeviceList {
                                                     entries,
                                                     active_id: None,
                                                 });
                                             }
                                         } else {
-                                            let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                            update_tx.send(DeviceUpdate::DeviceList {
                                                 entries,
                                                 active_id: None,
                                             });
                                         }
                                     } else {
-                                        let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                        update_tx.send(DeviceUpdate::DeviceList {
                                             entries,
                                             active_id: Some(active_path.clone()),
                                         });
@@ -1012,7 +1023,7 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                     if let Some((info, mode)) = primary {
                                         if let Ok(dev) = AtkDevice::open_with_info(mgr, info.clone(), mode) {
                                             active_path = info.path;
-                                            let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                            update_tx.send(DeviceUpdate::DeviceList {
                                                 entries,
                                                 active_id: Some(active_path.clone()),
                                             });
@@ -1034,23 +1045,23 @@ pub fn spawn_device_worker(action_rx: Receiver<DeviceAction>, update_tx: Sender<
                                                     cached_volt = *voltage_mv;
                                                 }
                                             }
-                                            let _ = update_tx.send(full);
+                                            update_tx.send(full);
                                             active_dev = Some(dev);
                                             was_connected = true;
                                         } else {
-                                            let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                            update_tx.send(DeviceUpdate::DeviceList {
                                                 entries,
                                                 active_id: None,
                                             });
                                         }
                                     } else {
-                                        let _ = update_tx.send(DeviceUpdate::DeviceList {
+                                        update_tx.send(DeviceUpdate::DeviceList {
                                             entries,
                                             active_id: None,
                                         });
                                     }
                                 } else if was_connected {
-                                    let _ = update_tx.send(DeviceUpdate::Disconnected);
+                                    update_tx.send(DeviceUpdate::Disconnected);
                                     was_connected = false;
                                 }
                             } else {

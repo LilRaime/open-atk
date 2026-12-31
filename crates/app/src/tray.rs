@@ -4,14 +4,94 @@
  * restore-on-click, and minimize-to-tray handling.
  */
 
-#![allow(dead_code, non_snake_case, non_camel_case_types)]
+#![allow(dead_code, non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+pub const WM_TRAY_RESTORE_IPC: u32 = 0x8000 + 102;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    SwitchStage(u8),
+    SwitchProfile(u8),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TraySnapshot {
+    pub connected: bool,
+    pub model_name: String,
+    pub battery_pct: u8,
+    pub is_charging: bool,
+    pub active_stage: u8,
+    pub stage_count: u8,
+    pub stages_dpi: Vec<(u32, u32)>,
+    pub active_profile: Option<u8>,
+}
 
 static RESTORE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static EGUI_CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+static TRAY_SNAPSHOT: OnceLock<Mutex<TraySnapshot>> = OnceLock::new();
+static TRAY_ACTIONS: OnceLock<Mutex<Vec<TrayAction>>> = OnceLock::new();
+
+fn tray_snapshot_store() -> &'static Mutex<TraySnapshot> {
+    TRAY_SNAPSHOT.get_or_init(|| Mutex::new(TraySnapshot::default()))
+}
+
+fn tray_actions_store() -> &'static Mutex<Vec<TrayAction>> {
+    TRAY_ACTIONS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn push_tray_action(action: TrayAction) {
+    if let Ok(mut queue) = tray_actions_store().lock() {
+        queue.push(action);
+    }
+    if let Some(ctx) = EGUI_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+/* Drains pending quick-switch actions triggered from the system tray menu */
+pub fn take_tray_actions() -> Vec<TrayAction> {
+    if let Ok(mut queue) = tray_actions_store().lock() {
+        std::mem::take(&mut *queue)
+    } else {
+        Vec::new()
+    }
+}
+
+/* Formats the live system tray hover tooltip text from the current device snapshot */
+pub fn format_tray_tooltip(snapshot: &TraySnapshot) -> String {
+    if snapshot.connected {
+        let charge_suffix = if snapshot.is_charging { ", Charging" } else { "" };
+        format!(
+            "OpenATK: {} ({}%{charge_suffix})",
+            snapshot.model_name, snapshot.battery_pct
+        )
+    } else {
+        "OpenATK (Searching for mouse...)".to_string()
+    }
+}
+
+/* Updates tray snapshot and tooltip text when device state changes */
+pub fn update_tray_state(snapshot: TraySnapshot) {
+    let tooltip = format_tray_tooltip(&snapshot);
+
+    let changed = if let Ok(mut lock) = tray_snapshot_store().lock() {
+        let same = *lock == snapshot;
+        if !same {
+            *lock = snapshot;
+        }
+        !same
+    } else {
+        true
+    };
+
+    if changed {
+        update_tray_tooltip(&tooltip);
+    }
+}
 
 /* Registers the egui Context for immediate UI thread wakeups and viewport restores */
 pub fn register_egui_ctx(ctx: eframe::egui::Context) {
@@ -114,8 +194,14 @@ mod windows_tray {
 
     const ID_TRAY_OPEN: usize = 2001;
     const ID_TRAY_EXIT: usize = 2002;
+    const ID_TRAY_HEADER: usize = 2003;
+    const ID_TRAY_STAGE_BASE: usize = 2100;
+    const ID_TRAY_PROFILE_BASE: usize = 2200;
 
     const MF_STRING: u32 = 0x00000000;
+    const MF_GRAYED: u32 = 0x00000001;
+    const MF_CHECKED: u32 = 0x00000008;
+    const MF_POPUP: u32 = 0x00000010;
     const MF_SEPARATOR: u32 = 0x00000800;
     const TPM_RETURNCMD: u32 = 0x0100;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
@@ -347,10 +433,10 @@ mod windows_tray {
         let cx = if cx <= 0 { 16 } else { cx };
         let cy = if cy <= 0 { 16 } else { cy };
 
-        /* 1. Try loading icon resource #1 from the executable module */
+        /* 1. Try loading icon resource #1 from the executable module (MAKEINTRESOURCEW(1)) */
         let h_icon = LoadImageW(
             hinstance,
-            1 as *const u16,
+            std::ptr::without_provenance::<u16>(1),
             IMAGE_ICON,
             cx,
             cy,
@@ -360,7 +446,7 @@ mod windows_tray {
             return h_icon;
         }
 
-        let h_icon = LoadIconW(hinstance, 1 as *const u16);
+        let h_icon = LoadIconW(hinstance, std::ptr::without_provenance::<u16>(1));
         if !h_icon.is_null() {
             return h_icon;
         }
@@ -451,7 +537,7 @@ mod windows_tray {
                 /* Apply DarkMode_Explorer theme to the window */
                 let theme_name: Vec<u16> = "DarkMode_Explorer\0".encode_utf16().collect();
                 let set_window_theme: Option<unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, *const u16) -> i32> =
-                    std::mem::transmute(GetProcAddress(h_uxtheme, b"SetWindowTheme\0".as_ptr()));
+                    std::mem::transmute(GetProcAddress(h_uxtheme, c"SetWindowTheme".as_ptr().cast::<u8>()));
                 if let Some(set_theme) = set_window_theme {
                     let _ = set_theme(hwnd, theme_name.as_ptr(), std::ptr::null());
                 }
@@ -465,7 +551,7 @@ mod windows_tray {
             if !h_dwmapi.is_null() {
                 let dwm_set_window_attribute: Option<
                     unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const i32, u32) -> i32,
-                > = std::mem::transmute(GetProcAddress(h_dwmapi, b"DwmSetWindowAttribute\0".as_ptr()));
+                > = std::mem::transmute(GetProcAddress(h_dwmapi, c"DwmSetWindowAttribute".as_ptr().cast::<u8>()));
                 if let Some(set_attr) = dwm_set_window_attribute {
                     let dark_true: i32 = 1;
                     /* 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 11 / 10 20H1+) */
@@ -483,6 +569,10 @@ mod windows_tray {
         wParam: usize,
         lParam: isize,
     ) -> isize {
+        if Msg == WM_TRAY_RESTORE_IPC {
+            request_restore_window();
+            return 0;
+        }
         if Msg == WM_TRAY_CALLBACK {
             let event = lParam as usize;
             if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
@@ -493,8 +583,91 @@ mod windows_tray {
                 enable_dark_mode_for_tray(hWnd);
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
+                let snap = tray_snapshot_store()
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
                 let hmenu = CreatePopupMenu();
                 if !hmenu.is_null() {
+                    let header_str = if snap.connected {
+                        let chg = if snap.is_charging { " · Charging" } else { "" };
+                        format!("{} · {}%{chg}", snap.model_name, snap.battery_pct)
+                    } else {
+                        "OpenATK · Disconnected".to_string()
+                    };
+                    let header_w: Vec<u16> = header_str.encode_utf16().chain(std::iter::once(0)).collect();
+                    AppendMenuW(hmenu, MF_STRING | MF_GRAYED, ID_TRAY_HEADER, header_w.as_ptr());
+                    AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+
+                    let mut stage_sub: *mut std::ffi::c_void = std::ptr::null_mut();
+                    let mut profile_sub: *mut std::ffi::c_void = std::ptr::null_mut();
+                    let mut added_quick_switch = false;
+
+                    if snap.connected && snap.stage_count > 0 {
+                        stage_sub = CreatePopupMenu();
+                        if !stage_sub.is_null() {
+                            let count = snap.stage_count.min(6);
+                            for s in 0..count {
+                                let dpi_label = snap
+                                    .stages_dpi
+                                    .get(s as usize)
+                                    .map(|&(x, y)| {
+                                        if x == y {
+                                            format!("Stage {} · {} DPI", s + 1, x)
+                                        } else {
+                                            format!("Stage {} · {}x{} DPI", s + 1, x, y)
+                                        }
+                                    })
+                                    .unwrap_or_else(|| format!("Stage {}", s + 1));
+                                let label_w: Vec<u16> = dpi_label.encode_utf16().chain(std::iter::once(0)).collect();
+                                let flags = if s == snap.active_stage {
+                                    MF_STRING | MF_CHECKED
+                                } else {
+                                    MF_STRING
+                                };
+                                AppendMenuW(
+                                    stage_sub,
+                                    flags,
+                                    ID_TRAY_STAGE_BASE + s as usize,
+                                    label_w.as_ptr(),
+                                );
+                            }
+                            let sub_title: Vec<u16> = "DPI Stage\0".encode_utf16().collect();
+                            AppendMenuW(hmenu, MF_POPUP, stage_sub as usize, sub_title.as_ptr());
+                            added_quick_switch = true;
+                        }
+                    }
+
+                    if snap.connected {
+                        if let Some(active_prof) = snap.active_profile {
+                            profile_sub = CreatePopupMenu();
+                            if !profile_sub.is_null() {
+                                for p in 0..4_u8 {
+                                    let p_label = format!("Profile {}", p + 1);
+                                    let p_w: Vec<u16> = p_label.encode_utf16().chain(std::iter::once(0)).collect();
+                                    let flags = if p == active_prof {
+                                        MF_STRING | MF_CHECKED
+                                    } else {
+                                        MF_STRING
+                                    };
+                                    AppendMenuW(
+                                        profile_sub,
+                                        flags,
+                                        ID_TRAY_PROFILE_BASE + p as usize,
+                                        p_w.as_ptr(),
+                                    );
+                                }
+                                let sub_title: Vec<u16> = "Onboard Profile\0".encode_utf16().collect();
+                                AppendMenuW(hmenu, MF_POPUP, profile_sub as usize, sub_title.as_ptr());
+                                added_quick_switch = true;
+                            }
+                        }
+                    }
+
+                    if added_quick_switch {
+                        AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                    }
+
                     let open_text: Vec<u16> = "Open OpenATK\0".encode_utf16().collect();
                     let exit_text: Vec<u16> = "Exit\0".encode_utf16().collect();
 
@@ -512,14 +685,19 @@ mod windows_tray {
                         0,
                         hWnd,
                         std::ptr::null(),
-                    );
+                    ) as usize;
                     PostMessageW(hWnd, 0, 0, 0);
                     DestroyMenu(hmenu);
+                    let _ = (stage_sub, profile_sub);
 
-                    if cmd as usize == ID_TRAY_OPEN {
+                    if cmd == ID_TRAY_OPEN {
                         request_restore_window();
-                    } else if cmd as usize == ID_TRAY_EXIT {
+                    } else if cmd == ID_TRAY_EXIT {
                         request_exit();
+                    } else if (ID_TRAY_STAGE_BASE..ID_TRAY_STAGE_BASE + 6).contains(&cmd) {
+                        push_tray_action(TrayAction::SwitchStage((cmd - ID_TRAY_STAGE_BASE) as u8));
+                    } else if (ID_TRAY_PROFILE_BASE..ID_TRAY_PROFILE_BASE + 4).contains(&cmd) {
+                        push_tray_action(TrayAction::SwitchProfile((cmd - ID_TRAY_PROFILE_BASE) as u8));
                     }
                 }
                 return 0;
@@ -593,10 +771,10 @@ mod windows_tray {
 
             Shell_NotifyIconW(NIM_ADD, &nid);
 
-            let mut msg = std::mem::zeroed();
-            while GetMessageW(&mut msg as *mut _ as *mut std::ffi::c_void, hwnd, 0, 0) > 0 {
-                TranslateMessage(&msg as *const _ as *const std::ffi::c_void);
-                DispatchMessageW(&msg as *const _ as *const std::ffi::c_void);
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW((&mut msg as *mut MSG).cast::<std::ffi::c_void>(), hwnd, 0, 0) > 0 {
+                TranslateMessage((&msg as *const MSG).cast::<std::ffi::c_void>());
+                DispatchMessageW((&msg as *const MSG).cast::<std::ffi::c_void>());
             }
 
             Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -646,5 +824,43 @@ mod windows_tray {
                 Shell_NotifyIconW(NIM_DELETE, &nid);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_tray_tooltip_variants() {
+        let offline = TraySnapshot::default();
+        assert_eq!(
+            format_tray_tooltip(&offline),
+            "OpenATK (Searching for mouse...)"
+        );
+
+        let discharging = TraySnapshot {
+            connected: true,
+            model_name: "VXE R1 PRO MAX".to_string(),
+            battery_pct: 90,
+            is_charging: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_tray_tooltip(&discharging),
+            "OpenATK: VXE R1 PRO MAX (90%)"
+        );
+
+        let charging = TraySnapshot {
+            connected: true,
+            model_name: "VXE R1SE+".to_string(),
+            battery_pct: 100,
+            is_charging: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_tray_tooltip(&charging),
+            "OpenATK: VXE R1SE+ (100%, Charging)"
+        );
     }
 }

@@ -3,7 +3,18 @@
 #![allow(dead_code)]
 
 use atk_device::ConnectionMode;
+use atk_protocol::{DpiFamily, ExtendedAction};
 use eframe::egui::Vec2;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PreviewFeatures {
+    pub polling_ceiling: Option<u16>,
+    pub onboard_profiles: bool,
+    pub sensor_angle: bool,
+    pub lod_07mm: bool,
+    pub paw3950_ultra: bool,
+}
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum NavItem {
@@ -27,7 +38,12 @@ pub struct ButtonBinding {
 
 pub enum DeviceAction {
     SetActiveStage(u8),
-    SetStageDpi { stage: u8, x: u32, y: u32 },
+    SetStageDpi {
+        stage: u8,
+        x: u32,
+        y: u32,
+        family: DpiFamily,
+    },
     SetStageColor { stage: u8, r: u8, g: u8, b: u8 },
     SetStageCount(u8),
     SetPolling(u16),
@@ -40,6 +56,10 @@ pub enum DeviceAction {
     SetLod(u8),
     SetDpiLight { mode: u8, brightness: u8, speed: u8 },
     SetButton { btn_idx: u8, key_class: u8, val1: u8, val2: u8 },
+    SetButtonExtended { btn_idx: u8, action: ExtendedAction },
+    SetProfile(u8),
+    FlushProfile,
+    SetSensorAngle { degrees: i8, enabled: bool },
     CommitProfile,
     RestoreDefaults,
     FactoryReset,
@@ -88,7 +108,13 @@ pub enum DeviceUpdate {
         dpi_light_mode: u8,
         dpi_light_brightness: u8,
         dpi_light_speed: u8,
-        button_mappings: Vec<(u8, u8, u8)>,
+        button_mappings: Vec<String>,
+        active_profile: Option<u8>,
+        supports_angle: bool,
+        angle_enabled: bool,
+        angle_degrees: i8,
+        supports_lod_07mm: bool,
+        dpi_family: DpiFamily,
     },
     Toast(String, bool),
 }
@@ -103,9 +129,10 @@ pub enum MacroStep {
     DelayMs(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MacroTriggerMode {
     /* Run specified repeat_count times on button click (default) */
+    #[default]
     Once,
     /* Keep repeating continuously while the button is held down */
     HoldToRepeat,
@@ -113,13 +140,7 @@ pub enum MacroTriggerMode {
     Toggle,
 }
 
-impl Default for MacroTriggerMode {
-    fn default() -> Self {
-        MacroTriggerMode::Once
-    }
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MacroItem {
     pub id: String,
     pub name: String,
@@ -127,6 +148,13 @@ pub struct MacroItem {
     #[serde(default)]
     pub trigger_mode: MacroTriggerMode,
     pub steps: Vec<MacroStep>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersistedMacros {
+    pub macros: Vec<MacroItem>,
+    #[serde(default)]
+    pub button_bindings: HashMap<usize, String>,
 }
 
 pub struct MouseData {
@@ -158,6 +186,12 @@ pub struct MouseData {
     pub dpi_light_brightness: u8,
     pub dpi_light_speed: u8,
     pub buttons: Vec<ButtonBinding>,
+    pub active_profile: Option<u8>,
+    pub supports_angle: bool,
+    pub angle_enabled: bool,
+    pub angle_degrees: i8,
+    pub supports_lod_07mm: bool,
+    pub dpi_family: DpiFamily,
 }
 
 impl Default for MouseData {
@@ -239,20 +273,21 @@ impl Default for MouseData {
                     badge_offset: Vec2::new(105.0, 54.0),
                 },
             ],
+            active_profile: None,
+            supports_angle: false,
+            angle_enabled: false,
+            angle_degrees: 0,
+            supports_lod_07mm: false,
+            dpi_family: DpiFamily::Step50,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MouseColor {
+    #[default]
     White,
     Black,
-}
-
-impl Default for MouseColor {
-    fn default() -> Self {
-        MouseColor::White
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,50 +300,5 @@ pub struct DeviceEntry {
     pub color: MouseColor,
 }
 
-pub fn encode_button_action(action: &str) -> (u8, u8, u8) {
-    if action.starts_with("Macro:") {
-        /* Macro action class on Compx Nordic firmware */
-        return (0x05, 0x01, 0x00);
-    }
-    match action {
-        "Left Button" => (0x01, 0x01, 0x00),
-        "Right Click" => (0x01, 0x02, 0x00),
-        "Middle Key" => (0x01, 0x04, 0x00),
-        "Back" => (0x01, 0x08, 0x00),
-        "Advance" => (0x01, 0x10, 0x00),
-        "DPI Cycle" => (0x02, 0x01, 0x00),
-        "DPI Up" => (0x02, 0x02, 0x00),
-        "DPI Down" => (0x02, 0x03, 0x00),
-        "Stage 1" => (0x02, 0x10, 0x00),
-        "Stage 2" => (0x02, 0x20, 0x00),
-        "Vol +" => (0x03, 0xE9, 0x00),
-        "Vol -" => (0x03, 0xEA, 0x00),
-        "Mute" => (0x03, 0xE2, 0x00),
-        "Play/Pause" => (0x03, 0xCD, 0x00),
-        "Disabled" => (0x00, 0x00, 0x00),
-        _ => (0x01, 0x01, 0x00),
-    }
-}
-
-pub fn decode_button_action(key_class: u8, val1: u8, val2: u8) -> String {
-    match (key_class, val1, val2) {
-        (0x05, _, _) => "Custom Macro".to_string(),
-        (0x01, 0x01, 0x00) => "Left Button".to_string(),
-        (0x01, 0x02, 0x00) => "Right Click".to_string(),
-        (0x01, 0x04, 0x00) => "Middle Key".to_string(),
-        (0x01, 0x08, 0x00) => "Back".to_string(),
-        (0x01, 0x10, 0x00) => "Advance".to_string(),
-        (0x02, 0x01, 0x00) => "DPI Cycle".to_string(),
-        (0x02, 0x02, 0x00) => "DPI Up".to_string(),
-        (0x02, 0x03, 0x00) => "DPI Down".to_string(),
-        (0x02, 0x10, 0x00) => "Stage 1".to_string(),
-        (0x02, 0x20, 0x00) => "Stage 2".to_string(),
-        (0x03, 0xE9, 0x00) => "Vol +".to_string(),
-        (0x03, 0xEA, 0x00) => "Vol -".to_string(),
-        (0x03, 0xE2, 0x00) => "Mute".to_string(),
-        (0x03, 0xCD, 0x00) => "Play/Pause".to_string(),
-        (0x00, 0x00, 0x00) => "Disabled".to_string(),
-        _ => "Custom".to_string(),
-    }
-}
+pub use atk_profile::encode_button_action;
 

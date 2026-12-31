@@ -6,11 +6,12 @@ pub use scanner::{ConnectionMode, DeviceScanner, DiscoveredDevice};
 use atk_hid::{HidDeviceHandle, HidDeviceInfo, HidError, HidManager};
 use atk_protocol::{
     constants::{
-        ADDR_ADVANCED, ADDR_BUTTON_BASE, ADDR_DPI_BASE, ADDR_DPI_LIGHT, ADDR_LIFT_OFF,
-        ADDR_SENSOR_MODE, ADDR_STAGE_COLOR_BASE, ADDR_SYSTEM, CMD_WRITE_EEPROM,
+        ADDR_ADVANCED, ADDR_ANGLE, ADDR_BUTTON_BASE, ADDR_DPI_BASE, ADDR_DPI_LIGHT,
+        ADDR_EXTENDED_BUTTON_BASE, ADDR_LIFT_OFF, ADDR_SENSOR_MODE, ADDR_STAGE_COLOR_BASE,
+        ADDR_SYSTEM, CMD_WRITE_EEPROM, EXTENDED_BUTTON_STRIDE,
     },
-    BatteryStatus, Command, IdentityInfo, Packet, ParseError, Parser, PollingRate, ReceiverInfo,
-    Response,
+    pack_extended_action, unpack_extended_action, BatteryStatus, Command, DpiFamily,
+    ExtendedAction, IdentityInfo, Packet, ParseError, Parser, PollingRate, ReceiverInfo, Response,
 };
 use thiserror::Error;
 use tracing::{info, warn};
@@ -27,6 +28,37 @@ pub enum DeviceError {
     NotConnected,
     #[error("Unexpected response from device")]
     UnexpectedResponse,
+}
+
+pub type ButtonActionRecord = (u8, u8, u8, Option<ExtendedAction>);
+
+/* Converts a sleep timeout option index (0..=7) into hardware 10-second units */
+pub fn sleep_index_to_units(code: u8) -> u8 {
+    match code {
+        0 => 3,   /* 30s */
+        1 => 6,   /* 1min (60s) */
+        2 => 12,  /* 2min (120s) */
+        3 => 18,  /* 3min (180s) */
+        4 => 30,  /* 5min (300s) */
+        5 => 120, /* 20min (1200s) */
+        6 => 150, /* 25min (1500s) */
+        7 => 180, /* 30min (1800s) */
+        u => u,
+    }
+}
+
+/* Converts hardware 10-second sleep units back into the nearest UI option index (0..=7) */
+pub fn sleep_units_to_index(units: u8) -> usize {
+    match units {
+        0..=4 => 0,
+        5..=9 => 1,
+        10..=15 => 2,
+        16..=24 => 3,
+        25..=90 => 4,
+        91..=135 => 5,
+        136..=165 => 6,
+        _ => 7,
+    }
 }
 
 pub struct AtkDevice {
@@ -111,6 +143,10 @@ impl AtkDevice {
                         (Command::GetFirmware, _) => continue,
                         (Command::GetReceiverStatus, Response::Receiver(_)) => return Ok(resp),
                         (Command::GetReceiverStatus, _) => continue,
+                        (Command::GetProfile, Response::Profile(_)) => return Ok(resp),
+                        (Command::GetProfile, _) => continue,
+                        (Command::SetProfile(_), Response::Ack) => return Ok(resp),
+                        (Command::SetProfile(_), _) => continue,
                         _ => return Ok(resp),
                     }
                 }
@@ -274,9 +310,15 @@ impl AtkDevice {
         self.write_system_pair(2, count_clamped, 35)
     }
 
-    /* Set DPI for a specific stage (0-indexed) with readback verification */
-    pub fn set_stage_dpi(&self, stage_idx: u8, x: u32, y: u32) -> Result<(), DeviceError> {
-        let packed = atk_protocol::pack_dpi_stage(x, y);
+    /* Set DPI for a specific stage (0-indexed) using the given sensor family with readback verification */
+    pub fn set_stage_dpi_for(
+        &self,
+        stage_idx: u8,
+        x: u32,
+        y: u32,
+        family: DpiFamily,
+    ) -> Result<(), DeviceError> {
+        let packed = atk_protocol::pack_dpi_stage_for(x, y, family);
         let addr = ADDR_DPI_BASE + (stage_idx as u16) * 4;
         for _attempt in 0..2 {
             self.write_register(addr, &packed)?;
@@ -288,6 +330,11 @@ impl AtkDevice {
             }
         }
         Err(DeviceError::UnexpectedResponse)
+    }
+
+    /* Set DPI for a specific stage (0-indexed, Step50 encoding) with readback verification */
+    pub fn set_stage_dpi(&self, stage_idx: u8, x: u32, y: u32) -> Result<(), DeviceError> {
+        self.set_stage_dpi_for(stage_idx, x, y, DpiFamily::Step50)
     }
 
     /* Set RGB color for a DPI stage (0-indexed, 4-byte EEPROM record inside an 8-byte two-stage group at 0x002C) */
@@ -340,7 +387,7 @@ impl AtkDevice {
         ];
         let total = count.clamp(1, 6) as usize;
         let mut colors = Vec::with_capacity(total);
-        let groups = (total + 1) / 2;
+        let groups = total.div_ceil(2);
         for g in 0..groups {
             let group_addr = ADDR_STAGE_COLOR_BASE + (g as u16) * 8;
             let raw_group = self.read_register(group_addr, 8).ok();
@@ -377,17 +424,7 @@ impl AtkDevice {
 
     /* Set polling rate with readback verification */
     pub fn set_polling_rate(&self, rate: PollingRate) -> Result<(), DeviceError> {
-        let code = match rate {
-            PollingRate::Hz125 => 0x08,
-            PollingRate::Hz250 => 0x04,
-            PollingRate::Hz500 => 0x02,
-            PollingRate::Hz1000 => 0x01,
-            PollingRate::Hz2000 => 0x10,
-            PollingRate::Hz4000 => 0x20,
-            PollingRate::Hz8000 => 0x40,
-        };
-
-        self.write_system_pair(0, code, 100)
+        self.write_system_pair(0, rate.to_code(), 100)
     }
 
     /* Set Lift-off Distance (LOD): 1 for 1.0 mm (Low/Standard), 2 for 2.0 mm (High) */
@@ -491,18 +528,7 @@ impl AtkDevice {
 
     /* Set Sleep Time setting code (0: 30s, 1: 1m, 2: 2m, 3: 3m, 4: 5m, 5: 20m, 6: 25m, 7: 30m) at ADDR_ADVANCED offset 4 (10s units) */
     pub fn set_sleep_time(&self, code: u8) -> Result<(), DeviceError> {
-        let units = match code {
-            0 => 3,   /* 30s */
-            1 => 6,   /* 1min (60s) */
-            2 => 12,  /* 2min (120s) */
-            3 => 18,  /* 3min (180s) */
-            4 => 30,  /* 5min (300s) */
-            5 => 120, /* 20min (1200s) */
-            6 => 150, /* 25min (1500s) */
-            7 => 180, /* 30min (1800s) */
-            u => u,
-        };
-        self.write_advanced_pair(4, units)
+        self.write_advanced_pair(4, sleep_index_to_units(code))
     }
 
     /* Set DPI indicator LED effect (mode: 0=Close, 1=Always On, 2=Breathing; brightness: 0..=2; speed: 0..=2) */
@@ -639,6 +665,92 @@ impl AtkDevice {
         }
     }
 
+    /* Query active onboard profile slot (0..3) */
+    pub fn get_profile(&self) -> Result<u8, DeviceError> {
+        match self.send_command(Command::GetProfile, 400) {
+            Ok(Response::Profile(idx)) if idx < 4 => Ok(idx),
+            Ok(_) => Err(DeviceError::UnexpectedResponse),
+            Err(e) => Err(e),
+        }
+    }
+
+    /* Switch active onboard profile slot (0..3) with readback verification */
+    pub fn set_profile(&self, profile_idx: u8) -> Result<(), DeviceError> {
+        if profile_idx >= 4 {
+            return Err(DeviceError::UnexpectedResponse);
+        }
+        for _attempt in 0..2 {
+            self.send_command(Command::SetProfile(profile_idx), 400)?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            if let Ok(actual) = self.get_profile() {
+                if actual == profile_idx {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
+    }
+
+    /* Flush the active onboard profile to non-volatile flash by switching away and back */
+    pub fn flush_profile_to_flash(&self) -> Result<(), DeviceError> {
+        let current = self.get_profile()?;
+        let other = if current == 0 { 1 } else { 0 };
+        self.send_command(Command::SetProfile(other), 400)?;
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        if let Err(e) = self.send_command(Command::SetProfile(current), 400) {
+            let _ = self.send_command(Command::SetProfile(current), 400);
+            return Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(220));
+        if matches!(self.get_profile(), Ok(p) if p == current) {
+            Ok(())
+        } else {
+            let _ = self.set_profile(current);
+            Err(DeviceError::UnexpectedResponse)
+        }
+    }
+
+    /* Read sensor angle rotation (degrees -30..=+30, enabled) from ADDR_ANGLE (0x00BD) */
+    pub fn get_sensor_angle(&self) -> Result<(i8, bool), DeviceError> {
+        let raw = self.read_register(ADDR_ANGLE, 4)?;
+        if raw.len() < 4 {
+            return Err(DeviceError::UnexpectedResponse);
+        }
+        let deg_valid = raw[0].wrapping_add(raw[1]) == 0x55;
+        let en_valid = raw[2].wrapping_add(raw[3]) == 0x55;
+        let degrees = raw[0] as i8;
+        if deg_valid && en_valid && raw[2] <= 1 && (-30..=30).contains(&degrees) {
+            Ok((degrees, raw[2] != 0))
+        } else {
+            Err(DeviceError::UnexpectedResponse)
+        }
+    }
+
+    /* Write sensor angle rotation (degrees -30..=+30, enabled) to ADDR_ANGLE (0x00BD) with readback verification */
+    pub fn set_sensor_angle(&self, degrees: i8, enabled: bool) -> Result<(), DeviceError> {
+        if !(-30..=30).contains(&degrees) {
+            return Err(DeviceError::UnexpectedResponse);
+        }
+        let deg_u8 = degrees as u8;
+        let en_u8 = if enabled { 1u8 } else { 0u8 };
+        let block = [
+            deg_u8,
+            0x55u8.wrapping_sub(deg_u8),
+            en_u8,
+            0x55u8.wrapping_sub(en_u8),
+        ];
+        for _attempt in 0..2 {
+            self.write_register(ADDR_ANGLE, &block)?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if let Ok((rb_deg, rb_en)) = self.get_sensor_angle() {
+                if rb_deg == degrees && rb_en == enabled {
+                    return Ok(());
+                }
+            }
+        }
+        Err(DeviceError::UnexpectedResponse)
+    }
+
     /* Safe no-op: Compx Nordic MCU automatically commits register writes to flash memory */
     pub fn commit_profile(&self) -> Result<(), DeviceError> {
         Ok(())
@@ -662,6 +774,92 @@ impl AtkDevice {
         Err(DeviceError::UnexpectedResponse)
     }
 
+    /* Write an arbitrary byte slice across sequential 10-byte EEPROM register chunks */
+    pub fn write_eeprom_chunked(&self, base_addr: u16, data: &[u8]) -> Result<(), DeviceError> {
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let chunk_len = (data.len() - offset).min(10);
+            self.write_register(base_addr + offset as u16, &data[offset..offset + chunk_len])?;
+            offset += chunk_len;
+            if offset < data.len() {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+        Ok(())
+    }
+
+    /* Read an arbitrary byte slice across sequential 10-byte EEPROM register chunks */
+    pub fn read_eeprom_chunked(&self, base_addr: u16, len: usize) -> Result<Vec<u8>, DeviceError> {
+        let mut out = Vec::with_capacity(len);
+        let mut offset = 0usize;
+        while offset < len {
+            let chunk_len = (len - offset).min(10) as u8;
+            let chunk = self.read_register(base_addr + offset as u16, chunk_len)?;
+            if chunk.len() < chunk_len as usize {
+                return Err(DeviceError::UnexpectedResponse);
+            }
+            out.extend_from_slice(&chunk[..chunk_len as usize]);
+            offset += chunk_len as usize;
+        }
+        Ok(out)
+    }
+
+    /* Write an extended keyboard shortcut or consumer media key into the button's 0x0100+ slot */
+    pub fn set_button_extended(
+        &self,
+        btn_index: u8,
+        action: ExtendedAction,
+    ) -> Result<(), DeviceError> {
+        let slot_addr = ADDR_EXTENDED_BUTTON_BASE + (btn_index as u16) * EXTENDED_BUTTON_STRIDE;
+        let bytes = pack_extended_action(action);
+        let mut verified = false;
+        for _attempt in 0..2 {
+            self.write_eeprom_chunked(slot_addr, &bytes)?;
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Ok(rb) = self.read_eeprom_chunked(slot_addr, bytes.len()) {
+                if rb == bytes {
+                    verified = true;
+                    break;
+                }
+            }
+        }
+        if !verified {
+            return Err(DeviceError::UnexpectedResponse);
+        }
+        self.set_button_mapping(btn_index, 0x05, 0x00, 0x00)
+    }
+
+    /* Read and decode an extended action from the button's 0x0100+ slot if present */
+    pub fn read_button_extended(&self, btn_index: u8) -> Result<Option<ExtendedAction>, DeviceError> {
+        let slot_addr = ADDR_EXTENDED_BUTTON_BASE + (btn_index as u16) * EXTENDED_BUTTON_STRIDE;
+        let mut buf = self.read_register(slot_addr, 8)?;
+        if buf.is_empty() || buf[0] == 0 || buf[0] > 8 {
+            return Ok(None);
+        }
+        let total = 1 + (buf[0] as usize) * 3 + 1;
+        if total > buf.len() {
+            let remaining = total - buf.len();
+            let tail = self.read_eeprom_chunked(slot_addr + buf.len() as u16, remaining)?;
+            buf.extend_from_slice(&tail);
+        }
+        Ok(unpack_extended_action(&buf[..total]))
+    }
+
+    /* Read all 6 button mappings along with any decoded extended slot actions */
+    pub fn read_button_actions(&self) -> Result<Vec<ButtonActionRecord>, DeviceError> {
+        let base = self.read_button_mappings()?;
+        let mut out = Vec::with_capacity(base.len());
+        for (idx, (kc, v1, v2)) in base.into_iter().enumerate() {
+            let ext = if kc == 0x05 {
+                self.read_button_extended(idx as u8).ok().flatten()
+            } else {
+                None
+            };
+            out.push((kc, v1, v2, ext));
+        }
+        Ok(out)
+    }
+
     /* Read all 6 button mappings from EEPROM */
     pub fn read_button_mappings(&self) -> Result<Vec<(u8, u8, u8)>, DeviceError> {
         let mut mappings = Vec::new();
@@ -679,5 +877,18 @@ impl AtkDevice {
             mappings.push((0x01, 1 << i, 0));
         }
         Ok(mappings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sleep_units_roundtrip() {
+        for idx in 0..8_u8 {
+            let units = sleep_index_to_units(idx);
+            assert_eq!(sleep_units_to_index(units), idx as usize);
+        }
     }
 }

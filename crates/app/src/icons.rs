@@ -466,7 +466,7 @@ pub fn draw_lod_illustration(ui: &mut eframe::egui::Ui, lod_code: u8) {
 
     /* Curved mouse profile outline */
     let stroke = Stroke::new(1.2_f32, Color32::from_rgb(170, 170, 180));
-    let pts = vec![
+    let pts = [
         Pos2::new(mouse_center_x - 30.0, mouse_base_y),
         Pos2::new(mouse_center_x - 22.0, mouse_base_y - 10.0),
         Pos2::new(mouse_center_x - 6.0, mouse_base_y - 15.0),

@@ -24,6 +24,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
@@ -37,8 +39,74 @@ jobs:
             libxkbcommon-dev libx11-dev libwayland-dev \
             libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
 
+      - name: Verify block-comment style
+        if: runner.os == 'Linux'
+        run: |
+          if grep -rnE '(^|[[:space:]])//' crates/*/src crates/*/build.rs; then
+            echo "Found disallowed '//' line comments. Use /* ... */ block comments only."
+            exit 1
+          fi
+
+      - name: Run clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run workspace unit tests
         run: cargo test --workspace
 
       - name: Verify release build compilation
         run: cargo check --release --workspace
+
+  update-badge:
+    name: Update CI Badge
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    if: always() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        if: env.ACT != 'true'
+        uses: actions/checkout@v4
+
+      - name: Update ci.json on badges branch
+        if: env.ACT != 'true'
+        env:
+          CI_RESULT: ${{ needs.test-and-build.result }}
+        run: |
+          if [ "$CI_RESULT" = "success" ]; then
+            MESSAGE="passing"
+            COLOR="4B664E"
+          else
+            MESSAGE="failing"
+            COLOR="6E3D43"
+          fi
+
+          if git ls-remote --exit-code --heads origin badges >/dev/null 2>&1; then
+            git fetch origin badges:badges
+            git checkout badges
+          else
+            git checkout --orphan badges
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          cat > ci.json <<EOF
+          {
+            "schemaVersion": 1,
+            "label": "CI",
+            "message": "${MESSAGE}",
+            "color": "${COLOR}",
+            "labelColor": "181B21",
+            "namedLogo": "githubactions",
+            "logoColor": "ECEEF2",
+            "style": "flat-square"
+          }
+          EOF
+
+          git add ci.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "ci: update status badge (${MESSAGE})"
+            git push origin badges
+          fi

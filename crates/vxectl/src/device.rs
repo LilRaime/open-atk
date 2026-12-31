@@ -49,10 +49,12 @@ pub fn get_device_aliases(model_name: &str) -> Vec<String> {
         }
     }
 
-    /* VGN Dragonfly F1 Series short abbreviations */
-    if upper.contains("F1") || upper.contains("DRAGONFLY") {
+    /* VGN / ATK F1 Series short abbreviations */
+    if upper.contains("F1") {
         aliases.push("f1".to_string());
-        aliases.push("dragonfly".to_string());
+        if upper.contains("DRAGONFLY") {
+            aliases.push("dragonfly".to_string());
+        }
         if upper.contains("PRO MAX") || upper.contains("PROMAX") {
             aliases.extend(["f1pm", "f1-pm", "f1promax"].iter().map(|s| s.to_string()));
         } else if upper.contains("PRO") {
@@ -60,6 +62,32 @@ pub fn get_device_aliases(model_name: &str) -> Vec<String> {
         }
         if upper.contains("MOBA") {
             aliases.extend(["f1m", "f1moba", "moba"].iter().map(|s| s.to_string()));
+        }
+        if upper.contains("ULTIMATE") {
+            aliases.extend(["f1u", "f1ult", "f1ultimate"].iter().map(|s| s.to_string()));
+        } else if upper.contains("EXTREME") {
+            aliases.extend(["f1e", "f1ext"].iter().map(|s| s.to_string()));
+        }
+    }
+
+    /* ATK Dragonfly A9 Series short abbreviations */
+    if upper.contains("A9") {
+        aliases.push("a9".to_string());
+        if upper.contains("DRAGONFLY") {
+            aliases.push("dragonfly".to_string());
+        }
+        if upper.contains("ULTIMATE") {
+            aliases.extend(["a9u", "a9ult", "a9ultimate"].iter().map(|s| s.to_string()));
+        } else if upper.contains("ULTRA") {
+            aliases.push("a9ultra".to_string());
+        } else if upper.contains("PRO") {
+            aliases.extend(["a9p", "a9pro"].iter().map(|s| s.to_string()));
+        }
+        if upper.contains("PLUS") || upper.contains('+') {
+            aliases.extend(["a9plus", "a9+"].iter().map(|s| s.to_string()));
+        }
+        if upper.contains("SE") {
+            aliases.push("a9se".to_string());
         }
     }
 
@@ -81,6 +109,8 @@ pub fn get_device_aliases(model_name: &str) -> Vec<String> {
             aliases.extend(["x1pm", "x1promax"].iter().map(|s| s.to_string()));
         } else if upper.contains("PRO") {
             aliases.extend(["x1p", "x1pro"].iter().map(|s| s.to_string()));
+        } else if upper.contains("ULTIMATE") {
+            aliases.extend(["x1u", "x1ult", "x1ultimate"].iter().map(|s| s.to_string()));
         } else if upper.contains("ULTRA") {
             aliases.extend(["x1u", "x1ultra"].iter().map(|s| s.to_string()));
         }
@@ -438,6 +468,20 @@ mod tests {
 
         let x1pm = get_device_aliases("ATK X1 PRO MAX");
         assert!(x1pm.contains(&"x1pm".to_string()));
+
+        let a9u = get_device_aliases("ATK DRAGONFLY A9 ULTIMATE");
+        assert!(a9u.contains(&"a9".to_string()));
+        assert!(a9u.contains(&"a9u".to_string()));
+        assert!(a9u.contains(&"a9ultimate".to_string()));
+        assert!(!a9u.contains(&"f1".to_string()));
+
+        let f1u = get_device_aliases("ATK BLAZING SKY F1 ULTIMATE");
+        assert!(f1u.contains(&"f1".to_string()));
+        assert!(f1u.contains(&"f1u".to_string()));
+
+        let x1u = get_device_aliases("ATK BLAZING SKY X1 ULTIMATE");
+        assert!(x1u.contains(&"x1".to_string()));
+        assert!(x1u.contains(&"x1u".to_string()));
     }
 }
 

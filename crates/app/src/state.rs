@@ -4,13 +4,46 @@
 
 pub use crate::models::*;
 pub use crate::preferences::*;
+pub use crate::state_io::{load_persisted_macros, macros_file_path};
 pub use crate::worker::APP_FOCUSED;
 
+use crate::file_dialog::FileDialogResult;
 use crate::toast::{ToastKind, ToastMessage, ToastUndo};
 use crate::worker::spawn_device_worker;
 use atk_device::ConnectionMode;
+use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAssetFamily {
+    VxeR1,
+    VgnF1,
+    AtkMadR,
+    AtkBlazingSkyF1,
+    AtkBlazingSkyX1,
+    AtkDragonflyA9,
+}
+
+/* Resolves which embedded mouse photo family best matches the hardware model string */
+pub fn resolve_mouse_asset_family(model_name: &str) -> MouseAssetFamily {
+    let upper = model_name.to_uppercase();
+    if upper.contains("MAD") {
+        MouseAssetFamily::AtkMadR
+    } else if upper.contains("A9") {
+        MouseAssetFamily::AtkDragonflyA9
+    } else if upper.contains("X1") {
+        MouseAssetFamily::AtkBlazingSkyX1
+    } else if upper.contains("BLAZING SKY F1")
+        || (upper.contains("F1") && upper.contains("ATK") && !upper.contains("VGN"))
+    {
+        MouseAssetFamily::AtkBlazingSkyF1
+    } else if upper.contains("F1") || upper.contains("DRAGONFLY") {
+        MouseAssetFamily::VgnF1
+    } else {
+        MouseAssetFamily::VxeR1
+    }
+}
 
 pub struct AtkControlApp {
     pub active_nav: NavItem,
@@ -30,6 +63,12 @@ pub struct AtkControlApp {
     pub vgn_f1_black_texture: Option<eframe::egui::TextureHandle>,
     pub atk_madr_white_texture: Option<eframe::egui::TextureHandle>,
     pub atk_madr_black_texture: Option<eframe::egui::TextureHandle>,
+    pub atk_f1_white_texture: Option<eframe::egui::TextureHandle>,
+    pub atk_f1_black_texture: Option<eframe::egui::TextureHandle>,
+    pub atk_x1_white_texture: Option<eframe::egui::TextureHandle>,
+    pub atk_x1_black_texture: Option<eframe::egui::TextureHandle>,
+    pub atk_a9_white_texture: Option<eframe::egui::TextureHandle>,
+    pub atk_a9_black_texture: Option<eframe::egui::TextureHandle>,
     pub atk_logo_texture: Option<eframe::egui::TextureHandle>,
     pub device_list: Vec<DeviceEntry>,
     pub selected_device_idx: usize,
@@ -38,14 +77,25 @@ pub struct AtkControlApp {
     pub device_selector_open: bool,
     pub action_tx: Option<Sender<DeviceAction>>,
     pub update_rx: Option<Receiver<DeviceUpdate>>,
+    pub file_dialog_tx: Option<Sender<FileDialogResult>>,
+    pub file_dialog_rx: Option<Receiver<FileDialogResult>>,
     pub macros: Vec<MacroItem>,
     pub selected_macro_idx: Option<usize>,
     pub recording_key_mode: bool,
+    pub recording_last_event: Option<Instant>,
+    pub recording_held_keys: HashSet<String>,
+    pub recording_prev_mods: eframe::egui::Modifiers,
+    pub recording_stop_rect: Option<eframe::egui::Rect>,
     pub new_macro_key_input: String,
     pub new_macro_delay_input: u32,
     pub last_low_battery_warn: Option<Instant>,
     pub color_picker_open_stage: Option<u8>,
     pub factory_reset_modal_open: bool,
+    pub preview: PreviewFeatures,
+    pub preview_active_profile: u8,
+    pub shortcut_mods: u8,
+    pub shortcut_key: String,
+    pub capturing_shortcut_key: bool,
     pub is_minimized_to_tray: bool,
     pub startup_time: Instant,
     pub initial_trim_done: bool,
@@ -53,22 +103,53 @@ pub struct AtkControlApp {
 
 impl AtkControlApp {
     pub fn mouse_texture_for(&self, model_name: &str, color: MouseColor) -> Option<&eframe::egui::TextureHandle> {
-        let name_upper = model_name.to_uppercase();
-        if name_upper.contains("MAD") {
+        fn pick<'a>(
+            color: MouseColor,
+            w: Option<&'a eframe::egui::TextureHandle>,
+            b: Option<&'a eframe::egui::TextureHandle>,
+        ) -> Option<&'a eframe::egui::TextureHandle> {
             match color {
-                MouseColor::White => self.atk_madr_white_texture.as_ref().or(self.atk_madr_black_texture.as_ref()),
-                MouseColor::Black => self.atk_madr_black_texture.as_ref().or(self.atk_madr_white_texture.as_ref()),
+                MouseColor::White => w.or(b),
+                MouseColor::Black => b.or(w),
             }
-        } else if name_upper.contains("F1") || name_upper.contains("DRAGONFLY") {
-            match color {
-                MouseColor::White => self.vgn_f1_white_texture.as_ref().or(self.vgn_f1_black_texture.as_ref()),
-                MouseColor::Black => self.vgn_f1_black_texture.as_ref().or(self.vgn_f1_white_texture.as_ref()),
-            }
-        } else {
-            match color {
-                MouseColor::White => self.vxe_r1_white_texture.as_ref().or(self.mouse_white_texture.as_ref()),
-                MouseColor::Black => self.vxe_r1_black_texture.as_ref().or(self.mouse_black_texture.as_ref()),
-            }
+        }
+        let fallback = pick(
+            color,
+            self.vxe_r1_white_texture.as_ref().or(self.mouse_white_texture.as_ref()),
+            self.vxe_r1_black_texture.as_ref().or(self.mouse_black_texture.as_ref()),
+        );
+        match resolve_mouse_asset_family(model_name) {
+            MouseAssetFamily::AtkMadR => pick(
+                color,
+                self.atk_madr_white_texture.as_ref(),
+                self.atk_madr_black_texture.as_ref(),
+            )
+            .or(fallback),
+            MouseAssetFamily::AtkDragonflyA9 => pick(
+                color,
+                self.atk_a9_white_texture.as_ref(),
+                self.atk_a9_black_texture.as_ref(),
+            )
+            .or(fallback),
+            MouseAssetFamily::AtkBlazingSkyX1 => pick(
+                color,
+                self.atk_x1_white_texture.as_ref(),
+                self.atk_x1_black_texture.as_ref(),
+            )
+            .or(fallback),
+            MouseAssetFamily::AtkBlazingSkyF1 => pick(
+                color,
+                self.atk_f1_white_texture.as_ref(),
+                self.atk_f1_black_texture.as_ref(),
+            )
+            .or(fallback),
+            MouseAssetFamily::VgnF1 => pick(
+                color,
+                self.vgn_f1_white_texture.as_ref(),
+                self.vgn_f1_black_texture.as_ref(),
+            )
+            .or(fallback),
+            MouseAssetFamily::VxeR1 => fallback,
         }
     }
 
@@ -124,10 +205,14 @@ impl AtkControlApp {
     }
 
     pub fn new() -> Self {
-        let (action_tx, action_rx) = channel::<DeviceAction>();
-        let (update_tx, update_rx) = channel::<DeviceUpdate>();
-
-        spawn_device_worker(action_rx, update_tx);
+        let (action_tx, update_rx) = if cfg!(test) {
+            (None, None)
+        } else {
+            let (action_tx, action_rx) = channel::<DeviceAction>();
+            let (update_tx, update_rx) = channel::<DeviceUpdate>();
+            spawn_device_worker(action_rx, update_tx);
+            (Some(action_tx), Some(update_rx))
+        };
 
         /* Built-in starter macros */
         let default_macros = vec![
@@ -170,12 +255,35 @@ impl AtkControlApp {
             },
         ];
 
+        let (dlg_tx, dlg_rx) = channel::<FileDialogResult>();
+        let mut mouse = MouseData::default();
+        let mut macros = default_macros;
+
+        if !cfg!(test) {
+            if let Some(persisted) = load_persisted_macros(&macros_file_path()) {
+                macros = persisted.macros;
+                let bindings = crate::macro_player::get_global_macro_bindings();
+                if let Ok(mut guard) = bindings.write() {
+                    guard.clear();
+                    for (btn_idx, macro_name) in persisted.button_bindings {
+                        if let Some(item) = macros.iter().find(|m| m.name == macro_name).cloned() {
+                            if let Some(btn) = mouse.buttons.get_mut(btn_idx) {
+                                btn.action = format!("Macro: {}", macro_name);
+                            }
+                            guard.insert(btn_idx, item);
+                        }
+                    }
+                };
+            }
+        }
+
+        let selected_macro_idx = if macros.is_empty() { None } else { Some(0) };
         let preferences = AppPreferences::load();
         let initial_color = preferences.get_color("", "VXE R1 PRO MAX");
 
         Self {
             active_nav: NavItem::KeyChange,
-            mouse: MouseData::default(),
+            mouse,
             connected: false,
             toast: None,
             last_poll: Instant::now(),
@@ -191,22 +299,39 @@ impl AtkControlApp {
             vgn_f1_black_texture: None,
             atk_madr_white_texture: None,
             atk_madr_black_texture: None,
+            atk_f1_white_texture: None,
+            atk_f1_black_texture: None,
+            atk_x1_white_texture: None,
+            atk_x1_black_texture: None,
+            atk_a9_white_texture: None,
+            atk_a9_black_texture: None,
             atk_logo_texture: None,
             device_list: Vec::new(),
             selected_device_idx: 0,
             selected_device_id: String::new(),
             pending_switch_id: None,
             device_selector_open: true,
-            action_tx: Some(action_tx),
-            update_rx: Some(update_rx),
-            macros: default_macros,
-            selected_macro_idx: Some(0),
+            action_tx,
+            update_rx,
+            file_dialog_tx: Some(dlg_tx),
+            file_dialog_rx: Some(dlg_rx),
+            macros,
+            selected_macro_idx,
             recording_key_mode: false,
+            recording_last_event: None,
+            recording_held_keys: HashSet::new(),
+            recording_prev_mods: eframe::egui::Modifiers::NONE,
+            recording_stop_rect: None,
             new_macro_key_input: String::new(),
             new_macro_delay_input: 50,
             last_low_battery_warn: None,
             color_picker_open_stage: None,
             factory_reset_modal_open: false,
+            preview: PreviewFeatures::default(),
+            preview_active_profile: 0,
+            shortcut_mods: 0,
+            shortcut_key: String::new(),
+            capturing_shortcut_key: false,
             is_minimized_to_tray: false,
             startup_time: Instant::now(),
             initial_trim_done: false,
@@ -360,6 +485,12 @@ impl AtkControlApp {
                     dpi_light_brightness,
                     dpi_light_speed,
                     button_mappings,
+                    active_profile,
+                    supports_angle,
+                    angle_enabled,
+                    angle_degrees,
+                    supports_lod_07mm,
+                    dpi_family,
                 } => {
                     self.connected = true;
                     if self.pending_switch_id.as_deref() == Some(device_id.as_str()) {
@@ -447,10 +578,16 @@ impl AtkControlApp {
                     self.mouse.dpi_light_mode = dpi_light_mode;
                     self.mouse.dpi_light_brightness = dpi_light_brightness;
                     self.mouse.dpi_light_speed = dpi_light_speed;
-                    for (idx, (kc, v1, v2)) in button_mappings.into_iter().enumerate() {
+                    self.mouse.active_profile = active_profile;
+                    self.mouse.supports_angle = supports_angle;
+                    self.mouse.angle_enabled = angle_enabled;
+                    self.mouse.angle_degrees = angle_degrees;
+                    self.mouse.supports_lod_07mm = supports_lod_07mm;
+                    self.mouse.dpi_family = dpi_family;
+                    for (idx, action_label) in button_mappings.into_iter().enumerate() {
                         if let Some(btn) = self.mouse.buttons.get_mut(idx) {
                             if !btn.action.starts_with("Macro:") {
-                                btn.action = decode_button_action(kc, v1, v2);
+                                btn.action = action_label;
                             }
                         }
                     }
@@ -568,38 +705,6 @@ impl AtkControlApp {
         }
     }
 
-    /* Export user macros to an external JSON file */
-    pub fn export_macros_to_disk(&mut self) {
-        if let Ok(json) = serde_json::to_string_pretty(&self.macros) {
-            let path = std::path::PathBuf::from("open_atk_macros.json");
-            match std::fs::write(&path, json) {
-                Ok(_) => self.set_status(format!("Exported {} macros to {}", self.macros.len(), path.display()), false),
-                Err(e) => self.set_status(format!("Failed to export macros: {e}"), true),
-            }
-        }
-    }
-
-    /* Import user macros from an external JSON file */
-    pub fn import_macros_from_disk(&mut self) {
-        let path = std::path::PathBuf::from("open_atk_macros.json");
-        match std::fs::read_to_string(&path) {
-            Ok(json) => match serde_json::from_str::<Vec<MacroItem>>(&json) {
-                Ok(imported) => {
-                    let mut count = 0;
-                    for item in imported {
-                        if !self.macros.iter().any(|m| m.id == item.id) {
-                            self.macros.push(item);
-                            count += 1;
-                        }
-                    }
-                    self.set_status(format!("Imported {} new macro(s) from {}", count, path.display()), false);
-                }
-                Err(e) => self.set_status(format!("Failed to parse macros JSON: {e}"), true),
-            },
-            Err(_) => self.set_status(format!("File '{}' not found. Export first!", path.display()), true),
-        }
-    }
-
     pub fn apply_active_stage(&mut self, stage_idx: u8) {
         self.mouse.active_stage = stage_idx;
         if let Some(tx) = &self.action_tx {
@@ -612,8 +717,21 @@ impl AtkControlApp {
         if let Some(st) = self.mouse.stages_dpi.get_mut(stage_idx as usize) {
             *st = (x, y);
         }
+        let hw_family = self.mouse.dpi_family;
+        if self.preview.paw3950_ultra && (!hw_family.is_valid(x) || !hw_family.is_valid(y)) {
+            self.set_info(format!(
+                "Preview mode: {} x {} DPI requires a PAW3950Ultra sensor",
+                x, y
+            ));
+            return;
+        }
         if let Some(tx) = &self.action_tx {
-            let _ = tx.send(DeviceAction::SetStageDpi { stage: stage_idx, x, y });
+            let _ = tx.send(DeviceAction::SetStageDpi {
+                stage: stage_idx,
+                x,
+                y,
+                family: hw_family,
+            });
         }
         self.set_status(format!("Stage {} DPI saved: {} x {}", stage_idx + 1, x, y), false);
     }
@@ -678,6 +796,7 @@ impl AtkControlApp {
                 stage: new_idx,
                 x: last_dpi.0,
                 y: last_dpi.1,
+                family: self.mouse.dpi_family,
             });
             let _ = tx.send(DeviceAction::SetStageColor {
                 stage: new_idx,
@@ -717,7 +836,12 @@ impl AtkControlApp {
         if let Some(tx) = &self.action_tx {
             let _ = tx.send(DeviceAction::SetStageCount(new_count));
             for (i, &(x, y)) in self.mouse.stages_dpi.iter().enumerate().take(new_count as usize) {
-                let _ = tx.send(DeviceAction::SetStageDpi { stage: i as u8, x, y });
+                let _ = tx.send(DeviceAction::SetStageDpi {
+                    stage: i as u8,
+                    x,
+                    y,
+                    family: self.mouse.dpi_family,
+                });
                 if let Some(&(r, g, b)) = self.mouse.stage_colors.get(i) {
                     let _ = tx.send(DeviceAction::SetStageColor { stage: i as u8, r, g, b });
                 }
@@ -822,15 +946,78 @@ impl AtkControlApp {
 
     pub fn apply_lod(&mut self, code: u8) {
         self.mouse.lod_code = code;
+        if code == 3 && !self.mouse.supports_lod_07mm {
+            self.set_info("Preview mode: 0.7 mm LOD requires a PAW3950 sensor");
+            return;
+        }
         if let Some(tx) = &self.action_tx {
             let _ = tx.send(DeviceAction::SetLod(code));
         }
         let desc = match code {
+            3 => "0.7 mm (Ultra-low)",
             1 => "1.0 mm (Low)",
             2 => "2.0 mm (High)",
             _ => "Default",
         };
         self.set_status(format!("LOD: {}", desc), false);
+    }
+
+    pub fn apply_profile(&mut self, profile_idx: u8) {
+        if profile_idx >= 4 {
+            return;
+        }
+        if self.mouse.active_profile.is_some() {
+            self.mouse.active_profile = Some(profile_idx);
+            if let Some(tx) = &self.action_tx {
+                let _ = tx.send(DeviceAction::SetProfile(profile_idx));
+            }
+            self.set_status(format!("Switched to Profile {}", profile_idx + 1), false);
+        } else if self.preview.onboard_profiles {
+            self.preview_active_profile = profile_idx;
+            self.set_info(format!(
+                "Preview mode: Profile {} (onboard profiles not supported on this mouse)",
+                profile_idx + 1
+            ));
+        }
+    }
+
+    pub fn flush_profile(&mut self) {
+        if self.mouse.active_profile.is_some() {
+            if let Some(tx) = &self.action_tx {
+                let _ = tx.send(DeviceAction::FlushProfile);
+            }
+            self.set_info("Saving profile to flash memory...");
+        } else if self.preview.onboard_profiles {
+            self.set_info("Preview mode: flash commit requires onboard profile support");
+        }
+    }
+
+    pub fn apply_sensor_angle(&mut self, degrees: i8, enabled: bool) {
+        let deg = degrees.clamp(-30, 30);
+        self.mouse.angle_degrees = deg;
+        self.mouse.angle_enabled = enabled;
+        if self.mouse.supports_angle {
+            if let Some(tx) = &self.action_tx {
+                let _ = tx.send(DeviceAction::SetSensorAngle {
+                    degrees: deg,
+                    enabled,
+                });
+            }
+            self.set_status(
+                format!(
+                    "Sensor angle: {:+}° ({})",
+                    deg,
+                    if enabled { "ON" } else { "OFF" }
+                ),
+                false,
+            );
+        } else if self.preview.sensor_angle {
+            self.set_info(format!(
+                "Preview mode: Sensor angle {:+}° ({}) requires sensor rotation support",
+                deg,
+                if enabled { "ON" } else { "OFF" }
+            ));
+        }
     }
 
     pub fn apply_button_mapping(&mut self, btn_idx: usize, action: &str) {
@@ -869,11 +1056,12 @@ impl AtkControlApp {
             }
 
             let title = self.mouse.buttons.get(btn_idx).map(|b| b.title).unwrap_or("Button");
+            self.sync_and_save_macros();
             self.set_status(format!("{} bound to {}", title, action), false);
             return;
         }
 
-        /* Standard non-macro action: remove from global macro bindings */
+        /* Standard or extended hardware action: remove from global macro bindings */
         {
             let bindings = crate::macro_player::get_global_macro_bindings();
             if let Ok(mut guard) = bindings.write() {
@@ -881,18 +1069,28 @@ impl AtkControlApp {
             };
         }
 
-        let (key_class, val1, val2) = encode_button_action(action);
         if let Some(btn) = self.mouse.buttons.get_mut(btn_idx) {
             btn.action = action.to_string();
         }
-        if let Some(tx) = &self.action_tx {
-            let _ = tx.send(DeviceAction::SetButton {
-                btn_idx: btn_idx as u8,
-                key_class,
-                val1,
-                val2,
-            });
+        if let Some(ext_action) = atk_profile::parse_extended_button_action(action) {
+            if let Some(tx) = &self.action_tx {
+                let _ = tx.send(DeviceAction::SetButtonExtended {
+                    btn_idx: btn_idx as u8,
+                    action: ext_action,
+                });
+            }
+        } else {
+            let (key_class, val1, val2) = encode_button_action(action);
+            if let Some(tx) = &self.action_tx {
+                let _ = tx.send(DeviceAction::SetButton {
+                    btn_idx: btn_idx as u8,
+                    key_class,
+                    val1,
+                    val2,
+                });
+            }
         }
+        self.sync_and_save_macros();
         let title = self.mouse.buttons.get(btn_idx).map(|b| b.title).unwrap_or("Button");
         self.set_status(format!("{} remapped to {}", title, action), false);
     }
@@ -915,6 +1113,7 @@ impl AtkControlApp {
         for btn in &mut self.mouse.buttons {
             btn.action = btn.title.to_string();
         }
+        self.sync_and_save_macros();
         if let Some(tx) = &self.action_tx {
             let _ = tx.send(DeviceAction::RestoreDefaults);
         }
@@ -961,6 +1160,7 @@ impl AtkControlApp {
         self.color_picker_open_stage = None;
         self.selected_button_idx = None;
         self.factory_reset_modal_open = false;
+        self.sync_and_save_macros();
 
         if let Some(tx) = &self.action_tx {
             let _ = tx.send(DeviceAction::FactoryReset);
@@ -1022,6 +1222,12 @@ mod tests {
             dpi_light_brightness: 2,
             dpi_light_speed: 1,
             button_mappings: Vec::new(),
+            active_profile: None,
+            supports_angle: false,
+            angle_enabled: false,
+            angle_degrees: 0,
+            supports_lod_07mm: false,
+            dpi_family: atk_protocol::DpiFamily::Step50,
         }
     }
 
@@ -1103,5 +1309,45 @@ mod tests {
         );
         assert_eq!(app.selected_device_id, dev_b);
         assert!(app.pending_switch_id.is_none());
+    }
+
+    #[test]
+    fn test_resolve_mouse_asset_family_priority() {
+        assert_eq!(
+            resolve_mouse_asset_family("ATK DRAGONFLY A9 ULTIMATE"),
+            MouseAssetFamily::AtkDragonflyA9
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("ATK A9 Plus NearLink"),
+            MouseAssetFamily::AtkDragonflyA9
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("ATK BLAZING SKY F1 ULTIMATE"),
+            MouseAssetFamily::AtkBlazingSkyF1
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("ATK F1 Pro"),
+            MouseAssetFamily::AtkBlazingSkyF1
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("VGN DRAGONFLY F1 PRO MAX"),
+            MouseAssetFamily::VgnF1
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("ATK BLAZING SKY X1 ULTRA"),
+            MouseAssetFamily::AtkBlazingSkyX1
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("ATK X1 Pro Max"),
+            MouseAssetFamily::AtkBlazingSkyX1
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("ATK MAD R MAJOR"),
+            MouseAssetFamily::AtkMadR
+        );
+        assert_eq!(
+            resolve_mouse_asset_family("VXE R1 PRO MAX"),
+            MouseAssetFamily::VxeR1
+        );
     }
 }

@@ -9,6 +9,7 @@
 mod cli;
 mod commands;
 mod device;
+mod probe;
 mod profile;
 mod setup;
 mod status;
@@ -19,9 +20,10 @@ use atk_hid::HidManager;
 use clap::Parser;
 use cli::{Cli, Commands};
 use commands::{
-    handle_set_debounce, handle_set_dpi, handle_set_dpilight, handle_set_lod, handle_set_longrange,
-    handle_set_motionsync, handle_set_polling, handle_set_ripple, handle_set_sleep,
-    handle_set_stage, handle_set_straightline,
+    handle_commit_profile, handle_set_angle, handle_set_button, handle_set_debounce,
+    handle_set_dpi, handle_set_dpilight, handle_set_lod, handle_set_longrange,
+    handle_set_motionsync, handle_set_polling, handle_set_profile, handle_set_ripple,
+    handle_set_sleep, handle_set_stage, handle_set_straightline,
 };
 use device::{
     scan_all_devices, select_device, select_device_for_mutation, show_device_list,
@@ -65,6 +67,13 @@ fn main() {
     };
 
     let theme = Theme::new(cli.no_color);
+
+    /* Run read-only HID & protocol probe before filtering for 0xFF02 config channels */
+    if let Some(Commands::Probe { json }) = cli.command {
+        probe::run_probe(&hid_mgr, theme, json);
+        return;
+    }
+
     let devices = scan_all_devices(&hid_mgr);
 
     /* Handle `vxectl list` command first without requiring an open target */
@@ -75,6 +84,7 @@ fn main() {
 
     match cli.command.unwrap_or(Commands::Status { json: false }) {
         Commands::List { .. }
+        | Commands::Probe { .. }
         | Commands::Completions { .. }
         | Commands::InstallCompletions
         | Commands::InstallUdev
@@ -336,6 +346,50 @@ fn main() {
                 }
             };
             handle_set_dpilight(&dev, mode);
+        }
+        Commands::SetProfile { profile } => {
+            let target = select_device_for_mutation(&devices, cli.device.as_deref());
+            let dev = match AtkDevice::open_with_info(&hid_mgr, target.channel.info.clone(), target.mode) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("[!] Failed to open {}: {e}", target.model_name);
+                    std::process::exit(1);
+                }
+            };
+            handle_set_profile(&dev, profile);
+        }
+        Commands::Commit => {
+            let target = select_device_for_mutation(&devices, cli.device.as_deref());
+            let dev = match AtkDevice::open_with_info(&hid_mgr, target.channel.info.clone(), target.mode) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("[!] Failed to open {}: {e}", target.model_name);
+                    std::process::exit(1);
+                }
+            };
+            handle_commit_profile(&dev);
+        }
+        Commands::SetAngle { value } => {
+            let target = select_device_for_mutation(&devices, cli.device.as_deref());
+            let dev = match AtkDevice::open_with_info(&hid_mgr, target.channel.info.clone(), target.mode) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("[!] Failed to open {}: {e}", target.model_name);
+                    std::process::exit(1);
+                }
+            };
+            handle_set_angle(&dev, value);
+        }
+        Commands::SetButton { button, action } => {
+            let target = select_device_for_mutation(&devices, cli.device.as_deref());
+            let dev = match AtkDevice::open_with_info(&hid_mgr, target.channel.info.clone(), target.mode) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("[!] Failed to open {}: {e}", target.model_name);
+                    std::process::exit(1);
+                }
+            };
+            handle_set_button(&dev, &button, &action);
         }
         Commands::Export { file } => {
             let target = select_device_for_mutation(&devices, cli.device.as_deref());

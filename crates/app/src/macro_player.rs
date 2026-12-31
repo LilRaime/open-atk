@@ -3,7 +3,12 @@
  * Intercepts bound mouse button clicks and reproduces macro keystroke/click sequences via SendInput.
  */
 
-#![allow(dead_code, non_snake_case, non_camel_case_types)]
+#![allow(
+    dead_code,
+    non_snake_case,
+    non_camel_case_types,
+    clippy::upper_case_acronyms
+)]
 
 use crate::state::MacroItem;
 #[cfg(windows)]
@@ -49,15 +54,21 @@ mod windows_impl {
     const WM_XBUTTONDOWN: usize = 0x020B;
     const WM_XBUTTONUP: usize = 0x020C;
 
-    static ACTIVE_HOLDS: OnceLock<Arc<RwLock<HashMap<usize, Arc<AtomicBool>>>>> = OnceLock::new();
-    static TOGGLE_STATES: OnceLock<Arc<RwLock<HashMap<usize, Arc<AtomicBool>>>>> = OnceLock::new();
+    type ButtonFlagMap = Arc<RwLock<HashMap<usize, Arc<AtomicBool>>>>;
 
-    fn get_active_holds() -> Arc<RwLock<HashMap<usize, Arc<AtomicBool>>>> {
-        ACTIVE_HOLDS.get_or_init(|| Arc::new(RwLock::new(HashMap::new()))).clone()
+    static ACTIVE_HOLDS: OnceLock<ButtonFlagMap> = OnceLock::new();
+    static TOGGLE_STATES: OnceLock<ButtonFlagMap> = OnceLock::new();
+
+    fn get_active_holds() -> ButtonFlagMap {
+        ACTIVE_HOLDS
+            .get_or_init(|| Arc::new(RwLock::new(HashMap::new())))
+            .clone()
     }
 
-    fn get_toggle_states() -> Arc<RwLock<HashMap<usize, Arc<AtomicBool>>>> {
-        TOGGLE_STATES.get_or_init(|| Arc::new(RwLock::new(HashMap::new()))).clone()
+    fn get_toggle_states() -> ButtonFlagMap {
+        TOGGLE_STATES
+            .get_or_init(|| Arc::new(RwLock::new(HashMap::new())))
+            .clone()
     }
 
     const XBUTTON1: u16 = 1; /* Back (Button 3) */
@@ -230,7 +241,9 @@ mod windows_impl {
                                         std::thread::spawn(move || {
                                             while f.load(Ordering::SeqCst) {
                                                 play_macro_once(&macro_item);
-                                                std::thread::sleep(std::time::Duration::from_millis(5));
+                                                std::thread::sleep(
+                                                    std::time::Duration::from_millis(5),
+                                                );
                                             }
                                         });
                                     }
@@ -269,10 +282,16 @@ mod windows_impl {
                 return;
             }
 
-            let mut msg = std::mem::zeroed();
-            while GetMessageW(&mut msg as *mut _ as *mut std::ffi::c_void, std::ptr::null_mut(), 0, 0) > 0 {
-                TranslateMessage(&msg as *const _ as *const std::ffi::c_void);
-                DispatchMessageW(&msg as *const _ as *const std::ffi::c_void);
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(
+                (&mut msg as *mut MSG).cast::<std::ffi::c_void>(),
+                std::ptr::null_mut(),
+                0,
+                0,
+            ) > 0
+            {
+                TranslateMessage((&msg as *const MSG).cast::<std::ffi::c_void>());
+                DispatchMessageW((&msg as *const MSG).cast::<std::ffi::c_void>());
             }
 
             UnhookWindowsHookEx(hook);

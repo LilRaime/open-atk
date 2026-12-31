@@ -168,7 +168,7 @@ pub fn render_toast_overlay(
     let wrapped_galley = ctx.fonts(|f| {
         f.layout(text.clone(), font.clone(), COLOR_TEXT_PRIMARY, avail_text_w)
     });
-    let line_h = wrapped_galley.size().y.min(20.0).max(16.0);
+    let line_h = wrapped_galley.size().y.clamp(16.0, 20.0);
     let body_h = if stack_url {
         line_h * 2.0 + 2.0
     } else {
@@ -411,9 +411,10 @@ mod tests {
         let mut toast_rect = None;
         let mut measured_canvas = Rect::NOTHING;
         for _ in 0..2 {
-            let mut raw_input = egui::RawInput::default();
-            raw_input.screen_rect =
-                Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(screen_w, screen_h)));
+            let raw_input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(screen_w, screen_h))),
+                ..Default::default()
+            };
             let _ = ctx.run(raw_input, |ctx| {
                 let side_right = egui::SidePanel::left("test_sidebar")
                     .resizable(false)

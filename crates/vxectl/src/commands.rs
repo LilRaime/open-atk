@@ -2,8 +2,30 @@
  * Handlers for mouse configuration commands (DPI, Polling, LOD, Debounce, MotionSync).
  */
 
-use atk_device::AtkDevice;
-use atk_protocol::{constants::ADDR_SYSTEM, PollingRate};
+use atk_device::{AtkDevice, DeviceScanner};
+use atk_protocol::{constants::ADDR_SYSTEM, DpiFamily, PollingRate};
+
+fn detect_device_caps(dev: &AtkDevice) -> (DpiFamily, bool) {
+    let (mut cid, mut mid) = (0u8, 0u8);
+    let mut model = DeviceScanner::resolve_device_name_and_mode(
+        dev.info().vendor_id,
+        dev.info().product_id,
+        dev.info().product_string.as_deref(),
+    )
+    .0;
+    if let Ok(id) = dev.query_identity() {
+        cid = id.cid;
+        mid = id.mid;
+        let q = id.model_name.trim();
+        if !q.is_empty() && !q.starts_with("Unknown") && q != "ATK Gaming Mouse" {
+            model = q.to_string();
+        }
+    }
+    (
+        DeviceScanner::dpi_family_for_model(cid, mid, &model),
+        DeviceScanner::supports_lod_07mm(cid, mid, &model),
+    )
+}
 
 pub fn handle_set_stage(dev: &AtkDevice, stage: Option<u8>) {
     let system = match dev.read_register(ADDR_SYSTEM, 6) {
@@ -56,16 +78,25 @@ pub fn handle_set_dpi(dev: &AtkDevice, target_stage: u8, dpi_value: u32, y: Opti
         std::process::exit(1);
     }
 
-    if dpi_value < 50 || dpi_value > 30000 || dpi_value % 50 != 0 {
-        eprintln!("[!] DPI {} is invalid. Must be between 50 and 30000 with step 50.", dpi_value);
+    let (family, _) = detect_device_caps(dev);
+    let y_value = y.unwrap_or(dpi_value);
+
+    if !family.is_valid(dpi_value) || !family.is_valid(y_value) {
+        let hint = match family {
+            DpiFamily::Ultra => "10..10000 (step 10), 10050..30000 (step 50), or 30100..42000 (step 100)",
+            DpiFamily::Step50 => "50..30000 (step 50)",
+        };
+        eprintln!(
+            "[!] Invalid DPI {} x {}. Valid values for this sensor: {}",
+            dpi_value, y_value, hint
+        );
         std::process::exit(1);
     }
 
     let stage_idx = target_stage - 1;
-    let y_value = y.unwrap_or(dpi_value);
 
     println!("[*] Writing Stage {}: X = {} DPI, Y = {} DPI...", target_stage, dpi_value, y_value);
-    if let Err(e) = dev.set_stage_dpi(stage_idx, dpi_value, y_value) {
+    if let Err(e) = dev.set_stage_dpi_for(stage_idx, dpi_value, y_value, family) {
         eprintln!("[!] Failed to write DPI to mouse EEPROM: {e}");
         std::process::exit(1);
     }
@@ -84,26 +115,42 @@ pub fn handle_set_polling(dev: &AtkDevice, rate: Option<u16>) {
     };
 
     let current_code = system[0];
-    let current_hz = match current_code {
-        0x08 => 125,
-        0x04 => 250,
-        0x02 => 500,
-        0x01 => 1000,
-        0x10 => 2000,
-        0x20 => 4000,
-        0x40 => 8000,
-        _ => 0,
-    };
+    let current_hz = PollingRate::from_code(current_code).map_or(0, PollingRate::to_hz);
 
     match rate {
         None => {
             println!("Current Polling Rate: {} Hz", current_hz);
         }
         Some(target_hz) => {
+            let model_hint = atk_device::DeviceScanner::resolve_device_name_and_mode(
+                dev.info().vendor_id,
+                dev.info().product_id,
+                dev.info().product_string.as_deref(),
+            )
+            .0;
+            let max_hz = atk_device::DeviceScanner::max_polling_rate_hz(
+                dev.mode(),
+                dev.info().product_id,
+                &model_hint,
+                current_hz,
+            );
+            let valid_rates: Vec<u16> = [125_u16, 250, 500, 1000, 2000, 4000, 8000]
+                .into_iter()
+                .filter(|&hz| hz <= max_hz)
+                .collect();
+            let valid_list = valid_rates
+                .iter()
+                .map(|hz| hz.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+
             let polling_enum = match PollingRate::from_hz(target_hz) {
-                Ok(p) => p,
-                Err(_) => {
-                    eprintln!("[!] Unsupported polling rate {} Hz. Valid values: 125, 250, 500, 1000", target_hz);
+                Ok(p) if target_hz <= max_hz => p,
+                _ => {
+                    eprintln!(
+                        "[!] Unsupported polling rate {} Hz on this connection/receiver. Valid values: {}",
+                        target_hz, valid_list
+                    );
                     std::process::exit(1);
                 }
             };
@@ -120,11 +167,12 @@ pub fn handle_set_polling(dev: &AtkDevice, rate: Option<u16>) {
     }
 }
 
-pub fn handle_set_lod(dev: &AtkDevice, lod: Option<u8>) {
+pub fn handle_set_lod(dev: &AtkDevice, lod: Option<String>) {
     match lod {
         None => match dev.get_lod() {
             Ok(code) => {
                 let desc = match code {
+                    3 => "0.7 mm (Ultra-low)",
                     1 => "1.0 mm (Low/Standard)",
                     2 => "2.0 mm (High)",
                     _ => "Unknown",
@@ -133,20 +181,191 @@ pub fn handle_set_lod(dev: &AtkDevice, lod: Option<u8>) {
             }
             Err(e) => eprintln!("[!] Failed to read LOD: {e}"),
         },
-        Some(target) => {
-            if target != 1 && target != 2 {
-                eprintln!("[!] Invalid LOD {target}. Valid choices: 1 (1.0 mm) or 2 (2.0 mm)");
-                std::process::exit(1);
+        Some(raw) => {
+            let code = match raw.trim().to_ascii_lowercase().as_str() {
+                "0.7" | "0.7mm" | "3" => 3u8,
+                "1" | "1.0" | "1mm" | "1.0mm" => 1u8,
+                "2" | "2.0" | "2mm" | "2.0mm" => 2u8,
+                other => {
+                    eprintln!("[!] Invalid LOD '{other}'. Valid choices: 0.7 (PAW3950), 1 (1.0 mm), or 2 (2.0 mm)");
+                    std::process::exit(1);
+                }
+            };
+            if code == 3 {
+                let (_, supports_07) = detect_device_caps(dev);
+                if !supports_07 {
+                    eprintln!("[!] 0.7 mm LOD is not supported on this sensor. Valid choices: 1 (1.0 mm) or 2 (2.0 mm)");
+                    std::process::exit(1);
+                }
             }
-            let desc = if target == 1 { "1.0 mm" } else { "2.0 mm" };
-            println!("[*] Setting Lift-off Distance to {} (code {})...", desc, target);
-            if let Err(e) = dev.set_lod(target) {
+            let desc = match code {
+                3 => "0.7 mm",
+                2 => "2.0 mm",
+                _ => "1.0 mm",
+            };
+            println!("[*] Setting Lift-off Distance to {} (code {})...", desc, code);
+            if let Err(e) = dev.set_lod(code) {
                 eprintln!("[!] Failed to set LOD: {e}");
                 std::process::exit(1);
             }
             println!("[+] Successfully set LOD to {} (verified & committed to EEPROM)!", desc);
         }
     }
+}
+
+pub fn handle_set_profile(dev: &AtkDevice, profile: Option<u8>) {
+    match profile {
+        None => match dev.get_profile() {
+            Ok(idx) => println!("Active Onboard Profile: Profile {} of 4", idx + 1),
+            Err(e) => {
+                eprintln!("[!] Onboard profile query unsupported or failed: {e}");
+                std::process::exit(1);
+            }
+        },
+        Some(slot) => {
+            if !(1..=4).contains(&slot) {
+                eprintln!("[!] Invalid profile slot {slot}. Valid range: 1 to 4");
+                std::process::exit(1);
+            }
+            println!("[*] Switching to onboard Profile {slot}...");
+            if let Err(e) = dev.set_profile(slot - 1) {
+                eprintln!("[!] Failed to switch onboard profile: {e}");
+                std::process::exit(1);
+            }
+            println!("[+] Active onboard profile is now Profile {slot}!");
+        }
+    }
+}
+
+pub fn handle_commit_profile(dev: &AtkDevice) {
+    println!("[*] Flushing active onboard profile to flash memory...");
+    if let Err(e) = dev.flush_profile_to_flash() {
+        eprintln!("[!] Failed to commit profile to flash: {e}");
+        std::process::exit(1);
+    }
+    println!("[+] Profile committed to non-volatile flash memory!");
+}
+
+pub fn handle_set_angle(dev: &AtkDevice, value: Option<String>) {
+    match value {
+        None => match dev.get_sensor_angle() {
+            Ok((deg, en)) => {
+                let state = if en { "Enabled" } else { "Disabled" };
+                println!("Current Sensor Angle Rotation: {:+}° ({state})", deg);
+            }
+            Err(e) => {
+                eprintln!("[!] Sensor angle rotation is unsupported or unreadable on this device: {e}");
+                std::process::exit(1);
+            }
+        },
+        Some(raw) => {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            let (cur_deg, _) = dev.get_sensor_angle().unwrap_or((0, false));
+            let (deg, enabled) = match trimmed.as_str() {
+                "off" | "disable" | "disabled" => (cur_deg, false),
+                "on" | "enable" | "enabled" => (cur_deg, true),
+                _ => match trimmed.trim_end_matches("deg").trim_end_matches('°').parse::<i8>() {
+                    Ok(d) if (-30..=30).contains(&d) => (d, true),
+                    _ => {
+                        eprintln!("[!] Invalid angle '{raw}'. Use an integer from -30 to +30, or 'on'/'off'.");
+                        std::process::exit(1);
+                    }
+                },
+            };
+            let state = if enabled { "Enabled" } else { "Disabled" };
+            println!("[*] Setting sensor angle rotation to {:+}° ({state})...", deg);
+            if let Err(e) = dev.set_sensor_angle(deg, enabled) {
+                eprintln!("[!] Failed to set sensor angle rotation: {e}");
+                std::process::exit(1);
+            }
+            println!("[+] Sensor angle rotation updated to {:+}° ({state})!", deg);
+        }
+    }
+}
+
+pub fn handle_set_button(dev: &AtkDevice, button: &str, action: &str) {
+    let (btn_idx, btn_label, default_action): (u8, &str, &str) =
+        match button.trim().to_ascii_lowercase().as_str() {
+            "0" | "left" | "lmb" => {
+                eprintln!("[!] Left Button (0) is locked to prevent disabling primary click.");
+                std::process::exit(1);
+            }
+            "1" | "right" | "rmb" => (1, "Right Click", "Right Click"),
+            "2" | "middle" | "mmb" | "wheel" => (2, "Middle Key", "Middle Key"),
+            "3" | "back" | "x1" => (3, "Back", "Back"),
+            "4" | "forward" | "advance" | "x2" => (4, "Advance", "Advance"),
+            "5" | "dpi" | "bottom" => (5, "DPI Cycle", "DPI Cycle"),
+            other => {
+                eprintln!(
+                    "[!] Unknown button '{other}'. Valid targets: right, middle, back, forward, dpi (or 1..5)"
+                );
+                std::process::exit(1);
+            }
+        };
+
+    let raw_action = action.trim();
+    let canonical = match raw_action.to_ascii_lowercase().as_str() {
+        "default" | "reset" => default_action,
+        "left" | "left button" | "left click" => "Left Button",
+        "right" | "right click" => "Right Click",
+        "middle" | "middle key" | "middle click" => "Middle Key",
+        "back" => "Back",
+        "forward" | "advance" => "Advance",
+        "dpi" | "dpi cycle" => "DPI Cycle",
+        "dpi up" => "DPI Up",
+        "dpi down" => "DPI Down",
+        "stage 1" => "Stage 1",
+        "stage 2" => "Stage 2",
+        "vol +" | "vol+" | "volume up" => "Vol +",
+        "vol -" | "vol-" | "volume down" => "Vol -",
+        "mute" => "Mute",
+        "play/pause" | "play" | "pause" => "Play/Pause",
+        "next track" | "next" => "Next Track",
+        "prev track" | "prev" | "previous" => "Prev Track",
+        "disabled" | "disable" | "off" => "Disabled",
+        _ => raw_action,
+    };
+
+    if let Some(ext) = atk_profile::parse_extended_button_action(canonical) {
+        let display = atk_profile::format_extended_button_action(ext);
+        println!("[*] Writing {btn_label} -> {display} (extended slot)...");
+        if let Err(e) = dev.set_button_extended(btn_idx, ext) {
+            eprintln!("[!] Failed to remap {btn_label}: {e}");
+            std::process::exit(1);
+        }
+        println!("[+] Successfully remapped {btn_label} to {display}!");
+        return;
+    }
+
+    let known_standard = matches!(
+        canonical,
+        "Left Button"
+            | "Right Click"
+            | "Middle Key"
+            | "Back"
+            | "Advance"
+            | "DPI Cycle"
+            | "DPI Up"
+            | "DPI Down"
+            | "Stage 1"
+            | "Stage 2"
+            | "Disabled"
+    );
+    if !known_standard {
+        eprintln!("[!] Unknown action '{action}'.");
+        eprintln!(
+            "    Examples: 'DPI Cycle', 'Disabled', 'default', 'Vol +', 'Mute', 'Next Track', 'Key: Ctrl+C', 'Key: F13'"
+        );
+        std::process::exit(1);
+    }
+
+    let (kc, v1, v2) = atk_profile::encode_button_action(canonical);
+    println!("[*] Writing {btn_label} -> {canonical}...");
+    if let Err(e) = dev.set_button_mapping(btn_idx, kc, v1, v2) {
+        eprintln!("[!] Failed to remap {btn_label}: {e}");
+        std::process::exit(1);
+    }
+    println!("[+] Successfully remapped {btn_label} to {canonical}!");
 }
 
 pub fn handle_set_debounce(dev: &AtkDevice, ms: Option<u8>) {

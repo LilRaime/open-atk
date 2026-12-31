@@ -64,6 +64,13 @@ impl Parser {
                 );
                 Ok(Response::Receiver(ReceiverInfo { online, rf_id }))
             }
+            CMD_CURRENT_PROFILE => {
+                if packet.payload[4] >= 1 && packet.payload[5] < 4 {
+                    Ok(Response::Profile(packet.payload[5]))
+                } else {
+                    Err(ParseError::ResponseTooShort(packet.payload[4] as usize))
+                }
+            }
             CMD_WRITE_EEPROM | CMD_SET_PROFILE => Ok(Response::Ack),
             _ => Ok(Response::Raw(packet.payload.to_vec())),
         }
@@ -89,5 +96,93 @@ pub fn resolve_model_name(cid: u8, mid: u8) -> String {
         (2, 39) => "ATK X1 Pro Max".to_string(),
         (2, 83) => "ATK A9 Plus NearLink".to_string(),
         _ => "ATK Gaming Mouse".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_packet(cmd: u8, status: u8, addr_hi: u8, addr_lo: u8, len: u8, data: &[u8]) -> Packet {
+        let mut body = vec![status, addr_hi, addr_lo, len];
+        body.extend_from_slice(data);
+        Packet::new_command(cmd, &body)
+    }
+
+    #[test]
+    fn test_parse_battery_response() {
+        let pkt = make_packet(CMD_BATTERY, 0, 0, 0, 4, &[85, 1, 0x0F, 0xD3]);
+        match Parser::parse_packet(&pkt).expect("battery parsed") {
+            Response::Battery { status, voltage_mv } => {
+                assert_eq!(status.percentage, 85);
+                assert!(status.is_charging);
+                assert_eq!(voltage_mv, 4051);
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_identity_response() {
+        let pkt = make_packet(CMD_CID_MID, 0, 0, 0, 2, &[2, 27]);
+        match Parser::parse_packet(&pkt).expect("identity parsed") {
+            Response::Identity(info) => {
+                assert_eq!(info.cid, 2);
+                assert_eq!(info.mid, 27);
+                assert_eq!(info.model_name, "VXE R1 Pro Max");
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_firmware_response() {
+        let pkt = make_packet(CMD_VERSION, 0, 0, 0, 2, &[0x03, 0x15]);
+        assert_eq!(
+            Parser::parse_packet(&pkt).expect("firmware parsed"),
+            Response::Firmware("3.15".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_receiver_online_response() {
+        let pkt = make_packet(CMD_RECEIVER_ONLINE, 0, 0, 0, 4, &[1, 0x6B, 0x0F, 0x01]);
+        match Parser::parse_packet(&pkt).expect("receiver parsed") {
+            Response::Receiver(info) => {
+                assert!(info.online);
+                assert_eq!(info.rf_id, "01 0F 6B");
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_read_eeprom_response() {
+        let pkt = make_packet(CMD_READ_EEPROM, 0, 0x00, 0x0C, 4, &[0x0F, 0x0F, 0x00, 0x37]);
+        assert_eq!(
+            Parser::parse_packet(&pkt).expect("eeprom parsed"),
+            Response::RegisterData {
+                addr: 0x000C,
+                data: vec![0x0F, 0x0F, 0x00, 0x37],
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_nonzero_status_returns_device_error() {
+        let pkt = make_packet(CMD_READ_EEPROM, 0x02, 0x00, 0x00, 0, &[]);
+        assert_eq!(Parser::parse_packet(&pkt), Err(ParseError::DeviceError(0x02)));
+    }
+
+    #[test]
+    fn test_parse_current_profile_response() {
+        let pkt = make_packet(CMD_CURRENT_PROFILE, 0, 0, 0, 1, &[2]);
+        assert_eq!(Parser::parse_packet(&pkt), Ok(Response::Profile(2)));
+
+        let invalid = make_packet(CMD_CURRENT_PROFILE, 0, 0, 0, 1, &[4]);
+        assert_eq!(
+            Parser::parse_packet(&invalid),
+            Err(ParseError::ResponseTooShort(1))
+        );
     }
 }

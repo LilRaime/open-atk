@@ -306,18 +306,10 @@ fn render_diagnostics_card(
             app.mouse.voltage_mv as f32 / 1000.0,
             app.mouse.voltage_mv
         );
-        let vid_pid_desc = match app.mouse.product_id {
-            0xF58A => "0x3554 / 0xF58A (Compx Nordic 1K Dongle)".to_string(),
-            0xF58C => "0x3554 / 0xF58C (VXE R1 Pro Max Wired)".to_string(),
-            0xF58E => "0x3554 / 0xF58E (VXE R1SE+ Wireless)".to_string(),
-            0xF58F => "0x3554 / 0xF58F (VXE R1SE+ Wired)".to_string(),
-            0xF588 => "0x3554 / 0xF588 (VXE R1 Pro Wireless)".to_string(),
-            0xF589 => "0x3554 / 0xF589 (VXE R1 Pro Wired)".to_string(),
-            0xF580 => "0x3554 / 0xF580 (VXE R1 SE Wireless)".to_string(),
-            0xF581 => "0x3554 / 0xF581 (VXE R1 SE Wired)".to_string(),
-            0x1085 => "0x3554 / 0x1085 (VXE Wireless Dongle)".to_string(),
-            _ if app.mouse.vendor_id > 0 => format!("0x{:04X} / 0x{:04X}", app.mouse.vendor_id, app.mouse.product_id),
-            _ => "0x3554 / 0xF58A (Compx Nordic 1K)".to_string(),
+        let vid_pid_desc = if app.mouse.vendor_id > 0 {
+            atk_device::DeviceScanner::format_usb_vid_pid(app.mouse.vendor_id, app.mouse.product_id)
+        } else {
+            atk_device::DeviceScanner::format_usb_vid_pid(0x3554, 0xF58A)
         };
 
         let mut rows: Vec<(&str, String)> = vec![
@@ -537,8 +529,10 @@ mod tests {
     fn test_other_view_layout_at_1920() {
         let ctx = eframe::egui::Context::default();
         crate::theme::setup_custom_theme(&ctx);
-        let mut raw_input = eframe::egui::RawInput::default();
-        raw_input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)));
+        let raw_input = eframe::egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0))),
+            ..Default::default()
+        };
 
         let mut app = AtkControlApp::new();
 

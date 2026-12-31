@@ -36,5 +36,48 @@ impl PollingRate {
     pub fn to_hz(self) -> u16 {
         self as u16
     }
+
+    /* Decodes a hardware EEPROM polling rate opcode into a PollingRate variant */
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0x08 => Some(PollingRate::Hz125),
+            0x04 => Some(PollingRate::Hz250),
+            0x02 => Some(PollingRate::Hz500),
+            0x01 => Some(PollingRate::Hz1000),
+            0x10 => Some(PollingRate::Hz2000),
+            0x20 => Some(PollingRate::Hz4000),
+            0x40 => Some(PollingRate::Hz8000),
+            _ => None,
+        }
+    }
+
+    /* Encodes a PollingRate variant into its hardware EEPROM opcode */
+    pub fn to_code(self) -> u8 {
+        match self {
+            PollingRate::Hz125 => 0x08,
+            PollingRate::Hz250 => 0x04,
+            PollingRate::Hz500 => 0x02,
+            PollingRate::Hz1000 => 0x01,
+            PollingRate::Hz2000 => 0x10,
+            PollingRate::Hz4000 => 0x20,
+            PollingRate::Hz8000 => 0x40,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_polling_rate_code_roundtrip() {
+        for hz in [125_u16, 250, 500, 1000, 2000, 4000, 8000] {
+            let rate = PollingRate::from_hz(hz).expect("valid polling rate");
+            let code = rate.to_code();
+            assert_eq!(PollingRate::from_code(code), Some(rate));
+            assert_eq!(rate.to_hz(), hz);
+        }
+        assert_eq!(PollingRate::from_code(0xFF), None);
+    }
 }
 
