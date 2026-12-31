@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "label": "CI",
+  "message": "passing",
+  "color": "4B664E",
+  "labelColor": "181B21",
+  "namedLogo": "githubactions",
+  "logoColor": "ECEEF2",
+  "style": "flat-square"
+}
